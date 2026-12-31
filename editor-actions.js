@@ -1359,7 +1359,6 @@ function importLayoutFromFile() {
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
-    fileInput.accept = '.json,.omrif,application/json';
 
     fileInput.onchange = async (event) => {
         const file = event.target.files[0];
