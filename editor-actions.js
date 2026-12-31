@@ -429,6 +429,17 @@ function removeRailsFromCanvas(rails) {
         }
     });
 
+    // ブリッジ本体とは別のCanvasオブジェクトとして描画した残長インジケータも削除する
+    allCanvasObjects.forEach(obj => {
+        if (!obj || obj.customData?.railType !== 'flexible_bridge' ||
+            !flexibleIds.has(obj.customData.flexibleId)) return;
+
+        if (Array.isArray(obj.overlayIndicatorObjects)) {
+            obj.overlayIndicatorObjects.forEach(indicator => objectsToRemove.add(indicator));
+            obj.overlayIndicatorObjects = [];
+        }
+    });
+
     // 4. 抽出された全オブジェクトをキャンバスから一括削除
     objectsToRemove.forEach(obj => canvas.remove(obj));
 }
