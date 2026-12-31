@@ -1893,7 +1893,7 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
             fill: null,
             stroke,
             strokeWidth,
-            strokeLineCap: 'round',
+            strokeLineCap: 'butt',
             originX: 'center',
             originY: 'center'
         });
@@ -2065,7 +2065,7 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                 jointGroup: 'rail-end',
                 relX: point.x - group.left,
                 relY: point.y - group.top,
-                facingAngle: normalizeAngle(90 - Number(endpoint.direction || 0))
+                facingAngle: normalizeAngle(270 - Number(endpoint.direction || 0))
             };
         }).filter(Boolean);
 
