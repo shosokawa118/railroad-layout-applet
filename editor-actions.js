@@ -1298,7 +1298,7 @@ function setupFileDropZone(targetElement) {
 
         if (files && files.length > 0) {
             const file = files[0];
-            if (file.name.endsWith('.json') || file.type === 'application/json') {
+            if (file.name.endsWith('.json') || file.name.endsWith('.omrif') || file.type === 'application/json') {
                 const reader = new FileReader();
                 reader.onload = async function(event) {
                     try {
@@ -1359,7 +1359,7 @@ function importLayoutFromFile() {
 
     const fileInput = document.createElement('input');
     fileInput.type = 'file';
-    fileInput.accept = '.json,application/json';
+    fileInput.accept = '.json,.omrif,application/json';
 
     fileInput.onchange = async (event) => {
         const file = event.target.files[0];
@@ -1371,8 +1371,8 @@ function importLayoutFromFile() {
                 const text = e.target.result;
                 const parsed = JSON.parse(text);
 
-                if (!parsed || !Array.isArray(parsed.rails)) {
-                    alert('無効なレイアウトデータファイルです。（railsデータが見つかりません）');
+                if (!parsed || (!Array.isArray(parsed.rails) && !(parsed.layout && Array.isArray(parsed.layout.parts)))) {
+                    alert('無効なレイアウトデータファイルです。（railsまたはOMRIF layoutデータが見つかりません）');
                     return;
                 }
 

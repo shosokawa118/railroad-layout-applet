@@ -1796,9 +1796,335 @@ function exportLayoutData() {
     };
 }
 
+/**
+ * AnyRail OMRIF JSON を、現在のキャンバス座標系へ読み込む。
+ * OMRIF の drawing データを直接描画し、endpoint-ids と connections を接続情報として保持する。
+ */
+async function importOmrifLayout(layoutData, isOverwrite = true) {
+    if (!canvas) return false;
+    const omrifLayout = layoutData && layoutData.layout;
+    if (!omrifLayout || !Array.isArray(omrifLayout.parts) || !Array.isArray(layoutData.layout.endpoints)) {
+        return false;
+    }
+
+    if (isOverwrite) {
+        canvas.clear();
+        globalJoints = [];
+        railCount = 0;
+        if (Array.isArray(historyUndoStack)) historyUndoStack.length = 0;
+        if (Array.isArray(historyRedoStack)) historyRedoStack.length = 0;
+        markAsClean();
+    }
+
+    const endpointsById = new Map();
+    (omrifLayout.endpoints || []).forEach(endpoint => {
+        if (endpoint && endpoint.id !== undefined) endpointsById.set(endpoint.id, endpoint);
+    });
+
+    const layoutAttributes = omrifLayout.attributes || {};
+    const layoutLength = Number(layoutAttributes.length);
+    const layoutWidth = Number(layoutAttributes.width);
+
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const addPointToBounds = (coord) => {
+        if (!Array.isArray(coord) || coord.length < 2) return;
+        minX = Math.min(minX, Number(coord[0]));
+        maxX = Math.max(maxX, Number(coord[0]));
+        minY = Math.min(minY, Number(coord[1]));
+        maxY = Math.max(maxY, Number(coord[1]));
+    };
+
+    omrifLayout.parts.forEach(part => {
+        if (!part) return;
+        const drawing = part.drawing || {};
+        (drawing.lines || []).forEach(line => { addPointToBounds(line.p1); addPointToBounds(line.p2); });
+        (drawing.arcs || []).forEach(arc => { addPointToBounds(arc.p1); addPointToBounds(arc.p2); addPointToBounds(arc.center); });
+        (drawing.beziers || []).forEach(bezier => {
+            ['cp1', 'cp2', 'cp3', 'cp4'].forEach(key => addPointToBounds(bezier[key]));
+            (bezier.approximation || []).forEach(addPointToBounds);
+        });
+    });
+
+    if (!Number.isFinite(minX) || !Number.isFinite(minY)) {
+        omrifLayout.endpoints.forEach(endpoint => addPointToBounds(endpoint.coord));
+    }
+
+    const canvasWidth = canvas.getWidth();
+    const canvasHeight = canvas.getHeight();
+    const sourceWidth = Number.isFinite(layoutLength) && layoutLength > 0
+        ? layoutLength
+        : Math.max(maxX - minX, 1);
+    const sourceHeight = Number.isFinite(layoutWidth) && layoutWidth > 0
+        ? layoutWidth
+        : Math.max(maxY - minY, 1);
+    const scale = Math.min((canvasWidth - 40) / sourceWidth, (canvasHeight - 40) / sourceHeight);
+    const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    const sourceCenterX = minX + (maxX - minX) / 2;
+    const sourceCenterY = minY + (maxY - minY) / 2;
+    const layoutCenterX = sourceWidth / 2;
+    const layoutCenterY = sourceHeight / 2;
+    const offsetX = canvasWidth / 2 - layoutCenterX * safeScale;
+    const offsetY = canvasHeight / 2 - layoutCenterY * safeScale;
+
+    const toCanvasPoint = (coord) => ({
+        x: Number(coord[0]) * safeScale + offsetX,
+        y: Number(coord[1]) * safeScale + offsetY
+    });
+
+    const normalizeAngle = (angle) => ((angle % 360) + 360) % 360;
+    const angleDifference = (a, b) => {
+        const diff = normalizeAngle(a) - normalizeAngle(b);
+        return Math.abs(((diff + 180) % 360 + 360) % 360 - 180);
+    };
+
+    const endpointToPart = new Map();
+
+    omrifLayout.parts.forEach(part => {
+        if (!part) return;
+        const drawing = part.drawing || {};
+        const primitives = [];
+
+        (drawing.lines || []).forEach(line => primitives.push({ type: 'line', value: line }));
+        (drawing.arcs || []).forEach(arc => primitives.push({ type: 'arc', value: arc }));
+        (drawing.beziers || []).forEach(bezier => primitives.push({ type: 'bezier', value: bezier }));
+
+        if (primitives.length === 0) {
+            (part.routes || []).forEach(route => {
+                (route.route || []).forEach(routePart => {
+                    if (routePart.type === 'line' || routePart.type === 'arc' || routePart.type === 'bezier') {
+                        primitives.push({ type: routePart.type, value: routePart });
+                    }
+                });
+            });
+        }
+
+        const partPoints = [];
+        primitives.forEach(({ type, value }) => {
+            if (type === 'line') {
+                partPoints.push(value.p1, value.p2);
+            } else if (type === 'arc') {
+                partPoints.push(value.p1, value.p2, value.center);
+            } else if (type === 'bezier') {
+                ['cp1', 'cp2', 'cp3', 'cp4'].forEach(key => partPoints.push(value[key]));
+                (value.approximation || []).forEach(coord => partPoints.push(coord));
+            }
+        });
+
+        (part['endpoint-ids'] || []).forEach(id => {
+            const endpoint = endpointsById.get(id);
+            if (endpoint?.coord) partPoints.push(endpoint.coord);
+        });
+
+        const validPartPoints = partPoints.filter(coord => Array.isArray(coord) && coord.length >= 2);
+        let partMinX = Infinity, partMaxX = -Infinity, partMinY = Infinity, partMaxY = -Infinity;
+        validPartPoints.forEach(coord => {
+            partMinX = Math.min(partMinX, Number(coord[0]));
+            partMaxX = Math.max(partMaxX, Number(coord[0]));
+            partMinY = Math.min(partMinY, Number(coord[1]));
+            partMaxY = Math.max(partMaxY, Number(coord[1]));
+        });
+
+        if (!Number.isFinite(partMinX)) {
+            const endpointIds = part['endpoint-ids'] || [];
+            endpointIds.forEach(id => {
+                const endpoint = endpointsById.get(id);
+                if (endpoint?.coord) {
+                    partMinX = Math.min(partMinX, Number(endpoint.coord[0]));
+                    partMaxX = Math.max(partMaxX, Number(endpoint.coord[0]));
+                    partMinY = Math.min(partMinY, Number(endpoint.coord[1]));
+                    partMaxY = Math.max(partMaxY, Number(endpoint.coord[1]));
+                }
+            });
+        }
+        if (!Number.isFinite(partMinX)) return;
+
+        const partCenterSourceX = (partMinX + partMaxX) / 2;
+        const partCenterSourceY = (partMinY + partMaxY) / 2;
+        const partCenter = toCanvasPoint([partCenterSourceX, partCenterSourceY]);
+        const centerX = partCenter.x;
+        const centerY = partCenter.y;
+        const children = [];
+
+        primitives.forEach(({ type, value }) => {
+            if (type === 'line') {
+                const p1 = toCanvasPoint(value.p1);
+                const p2 = toCanvasPoint(value.p2);
+                children.push(new fabric.Line([
+                    p1.x - centerX,
+                    p1.y - centerY,
+                    p2.x - centerX,
+                    p2.y - centerY
+                ], {
+                    left: 0,
+                    top: 0,
+                    stroke: '#222222',
+                    strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
+                    strokeLineCap: 'round',
+                    originX: 'center',
+                    originY: 'center'
+                }));
+            } else if (type === 'arc') {
+                const p1 = toCanvasPoint(value.p1);
+                const p2 = toCanvasPoint(value.p2);
+                const center = toCanvasPoint(value.center);
+                const radius = Number(value.radius || 0) * safeScale;
+                if (!Number.isFinite(radius) || radius <= 0) return;
+
+                const theta1 = Math.atan2(p1.y - center.y, p1.x - center.x) * 180 / Math.PI;
+                const thetaSweep1 = normalizeAngle(theta1 + 90);
+                const thetaSweep0 = normalizeAngle(theta1 - 90);
+                const direction = Number(value.direction);
+                const sweepFlag = Number.isFinite(direction)
+                    ? (angleDifference(thetaSweep1, direction) <= angleDifference(thetaSweep0, direction) ? 1 : 0)
+                    : (Number(value.angle) >= 0 ? 1 : 0);
+                const largeArcFlag = Math.abs(Number(value.angle || 0)) >= 180 ? 1 : 0;
+                const d = `M ${p1.x - centerX} ${p1.y - centerY} A ${radius} ${radius} 0 ${largeArcFlag} ${sweepFlag} ${p2.x - centerX} ${p2.y - centerY}`;
+                children.push(new fabric.Path(d, {
+                    left: 0,
+                    top: 0,
+                    fill: null,
+                    stroke: '#222222',
+                    strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
+                    strokeLineCap: 'round',
+                    originX: 'center',
+                    originY: 'center'
+                }));
+            } else if (type === 'bezier') {
+                if (!Array.isArray(value.cp1) || !Array.isArray(value.cp2) ||
+                    !Array.isArray(value.cp3) || !Array.isArray(value.cp4)) {
+                    if (Array.isArray(value.approximation) && value.approximation.length > 1) {
+                        const d = value.approximation.map((coord, index) => {
+                            const point = toCanvasPoint(coord);
+                            return `${index === 0 ? 'M' : 'L'} ${point.x - centerX} ${point.y - centerY}`;
+                        }).join(' ');
+                        children.push(new fabric.Path(d, {
+                            left: 0,
+                            top: 0,
+                            fill: null,
+                            stroke: '#222222',
+                            strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
+                            strokeLineCap: 'round',
+                            originX: 'center',
+                            originY: 'center'
+                        }));
+                    }
+                    return;
+                }
+                const cp1 = toCanvasPoint(value.cp1);
+                const cp2 = toCanvasPoint(value.cp2);
+                const cp3 = toCanvasPoint(value.cp3);
+                const cp4 = toCanvasPoint(value.cp4);
+                if (cp1 && cp2 && cp3 && cp4) {
+                    const d = `M ${cp1.x - centerX} ${cp1.y - centerY} C ${cp2.x - centerX} ${cp2.y - centerY} ${cp3.x - centerX} ${cp3.y - centerY} ${cp4.x - centerX} ${cp4.y - centerY}`;
+                    children.push(new fabric.Path(d, {
+                        left: 0,
+                        top: 0,
+                        fill: null,
+                        stroke: '#222222',
+                        strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
+                        strokeLineCap: 'round',
+                        originX: 'center',
+                        originY: 'center'
+                    }));
+                } else if (Array.isArray(value.approximation) && value.approximation.length > 1) {
+                    const d = value.approximation.map((coord, index) => {
+                        const point = toCanvasPoint(coord);
+                        return `${index === 0 ? 'M' : 'L'} ${point.x - centerX} ${point.y - centerY}`;
+                    }).join(' ');
+                    children.push(new fabric.Path(d, {
+                        left: 0,
+                        top: 0,
+                        fill: null,
+                        stroke: '#222222',
+                        strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
+                        strokeLineCap: 'round',
+                        originX: 'center',
+                        originY: 'center'
+                    }));
+                }
+            }
+        });
+
+        if (children.length === 0) return;
+
+        const group = new fabric.Group(children, {
+            left: centerX,
+            top: centerY,
+            originX: 'center',
+            originY: 'center',
+            angle: 0,
+            hasControls: true,
+            hasBorders: true,
+            perPixelTargetFind: true
+        });
+
+        const nodes = (part['endpoint-ids'] || []).map(endpointId => {
+            const endpoint = endpointsById.get(endpointId);
+            if (!endpoint?.coord) return null;
+            const point = toCanvasPoint(endpoint.coord);
+            return {
+                id: endpointId,
+                jointGroup: 'rail-end',
+                relX: point.x - centerX,
+                relY: point.y - centerY,
+                facingAngle: Number(endpoint.direction || 0)
+            };
+        }).filter(Boolean);
+
+        const partId = String(part.attributes?.guid || `OMRIF-${part.attributes?.id || railCount}`);
+        const instanceId = `omrif-${partId}`;
+        group.customData = {
+            instanceId,
+            partId: `OMRIF:${partId}`,
+            isRail: true,
+            geoCenterX: 0,
+            geoCenterY: 0,
+            nodes,
+            omrifType: part.attributes?.type || 'unknown',
+            omrifAttributes: JSON.parse(JSON.stringify(part.attributes || {}))
+        };
+        group.on('moving', function() {
+            isDraggingRail = true;
+            onGeneralTransform(this);
+        });
+        group.on('rotating', function() {
+            isDraggingRail = true;
+            updateRailTextOrientation(this);
+            onGeneralTransform(this);
+        });
+
+        canvas.add(group);
+        (part['endpoint-ids'] || []).forEach(endpointId => {
+            endpointToPart.set(endpointId, { railId: instanceId, nodeId: endpointId });
+        });
+        railCount++;
+    });
+
+    (omrifLayout.connections || []).forEach(connection => {
+        if (!Array.isArray(connection) || connection.length < 2) return;
+        const partA = endpointToPart.get(connection[0]);
+        const partB = endpointToPart.get(connection[1]);
+        if (!partA || !partB) return;
+        addGlobalJointIfFree(partA.railId, partA.nodeId, partB.railId, partB.nodeId);
+    });
+
+    canvas.discardActiveObject();
+    canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
+    canvas.setZoom(1);
+    updateJointIndicators();
+    canvas.requestRenderAll();
+    updateUIState();
+    console.log(`[OMRIF] ${omrifLayout.parts.length} 個のパーツを読み込みました`);
+    return true;
+}
+
 // レイアウトデータの読み込み処理
 async function importLayoutData(layoutData, isOverwrite = true) {
     if (!canvas) return;
+    if (layoutData && layoutData.layout && layoutData.layout.parts) {
+        await importOmrifLayout(layoutData, isOverwrite);
+        return;
+    }
     if (!layoutData || !Array.isArray(layoutData.rails)) {
         console.error(`[${ENGINE_VERSION}] 読み込みデータのフォーマットが不正です。`, layoutData);
         return;
