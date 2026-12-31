@@ -1859,8 +1859,6 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
         : Math.max(maxY - minY, 1);
     const scale = Math.min((canvasWidth - 40) / sourceWidth, (canvasHeight - 40) / sourceHeight);
     const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
-    const sourceCenterX = minX + (maxX - minX) / 2;
-    const sourceCenterY = minY + (maxY - minY) / 2;
     const layoutCenterX = sourceWidth / 2;
     const layoutCenterY = sourceHeight / 2;
     const offsetX = canvasWidth / 2 - layoutCenterX * safeScale;
@@ -1872,10 +1870,69 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
     });
 
     const normalizeAngle = (angle) => ((angle % 360) + 360) % 360;
-    const angleDifference = (a, b) => {
-        const diff = normalizeAngle(a) - normalizeAngle(b);
-        return Math.abs(((diff + 180) % 360 + 360) % 360 - 180);
+    const activeSystem = typeof currentSystemId === 'string'
+        ? railCatalog.systems[currentSystemId]
+        : null;
+    const unitToMm = {
+        mm: 1,
+        cm: 10,
+        m: 1000,
+        in: 25.4,
+        inch: 25.4,
+        ft: 304.8
+    }[(layoutAttributes.units || 'cm').toLowerCase()] || 10;
+    const gaugePx = Number.isFinite(activeSystem?.gauge) && activeSystem.gauge > 0
+        ? activeSystem.gauge / unitToMm * safeScale
+        : 0;
+    const ballastWidthPx = Number.isFinite(activeSystem?.ballastWidth) && activeSystem.ballastWidth > 0
+        ? activeSystem.ballastWidth / unitToMm * safeScale
+        : 0;
+    const railStrokeWidth = 1.5;
+    const createOmrifPath = (pathData, stroke, strokeWidth) => {
+        const path = new fabric.Path(pathData, {
+            fill: null,
+            stroke,
+            strokeWidth,
+            strokeLineCap: 'round',
+            originX: 'center',
+            originY: 'center'
+        });
+        path.set({
+            left: path.pathOffset.x,
+            top: path.pathOffset.y
+        });
+        return path;
     };
+    const pathFromPoints = points => points
+        .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+        .join(' ');
+    const offsetPolyline = (points, distance) => points.map((point, index) => {
+        const previous = points[Math.max(0, index - 1)];
+        const next = points[Math.min(points.length - 1, index + 1)];
+        const dx = next.x - previous.x;
+        const dy = next.y - previous.y;
+        const length = Math.hypot(dx, dy) || 1;
+        return {
+            x: point.x - dy / length * distance,
+            y: point.y + dx / length * distance
+        };
+    });
+    const appendTrackPaths = (ballastChildren, railChildren, centerChildren, centerPath, railPaths, drawingWidth) => {
+        if (ballastWidthPx > 0) {
+            ballastChildren.push(createOmrifPath(centerPath, '#888888', ballastWidthPx));
+        }
+        if (gaugePx > 0 && railPaths.length === 2) {
+            railPaths.forEach(path => railChildren.push(createOmrifPath(path, '#222222', railStrokeWidth)));
+        } else {
+            centerChildren.push(createOmrifPath(
+                centerPath,
+                '#222222',
+                Math.max(1, Number(drawingWidth || 0.9) * safeScale)
+            ));
+        }
+    };
+    const arcPath = (start, end, radius, largeArcFlag, sweepFlag) =>
+        `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArcFlag} ${sweepFlag} ${end.x} ${end.y}`;
 
     const endpointToPart = new Map();
 
@@ -1898,71 +1955,24 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
             });
         }
 
-        const partPoints = [];
-        primitives.forEach(({ type, value }) => {
-            if (type === 'line') {
-                partPoints.push(value.p1, value.p2);
-            } else if (type === 'arc') {
-                partPoints.push(value.p1, value.p2, value.center);
-            } else if (type === 'bezier') {
-                ['cp1', 'cp2', 'cp3', 'cp4'].forEach(key => partPoints.push(value[key]));
-                (value.approximation || []).forEach(coord => partPoints.push(coord));
-            }
-        });
-
-        (part['endpoint-ids'] || []).forEach(id => {
-            const endpoint = endpointsById.get(id);
-            if (endpoint?.coord) partPoints.push(endpoint.coord);
-        });
-
-        const validPartPoints = partPoints.filter(coord => Array.isArray(coord) && coord.length >= 2);
-        let partMinX = Infinity, partMaxX = -Infinity, partMinY = Infinity, partMaxY = -Infinity;
-        validPartPoints.forEach(coord => {
-            partMinX = Math.min(partMinX, Number(coord[0]));
-            partMaxX = Math.max(partMaxX, Number(coord[0]));
-            partMinY = Math.min(partMinY, Number(coord[1]));
-            partMaxY = Math.max(partMaxY, Number(coord[1]));
-        });
-
-        if (!Number.isFinite(partMinX)) {
-            const endpointIds = part['endpoint-ids'] || [];
-            endpointIds.forEach(id => {
-                const endpoint = endpointsById.get(id);
-                if (endpoint?.coord) {
-                    partMinX = Math.min(partMinX, Number(endpoint.coord[0]));
-                    partMaxX = Math.max(partMaxX, Number(endpoint.coord[0]));
-                    partMinY = Math.min(partMinY, Number(endpoint.coord[1]));
-                    partMaxY = Math.max(partMaxY, Number(endpoint.coord[1]));
-                }
-            });
-        }
-        if (!Number.isFinite(partMinX)) return;
-
-        const partCenterSourceX = (partMinX + partMaxX) / 2;
-        const partCenterSourceY = (partMinY + partMaxY) / 2;
-        const partCenter = toCanvasPoint([partCenterSourceX, partCenterSourceY]);
-        const centerX = partCenter.x;
-        const centerY = partCenter.y;
-        const children = [];
+        const ballastChildren = [];
+        const railChildren = [];
+        const centerChildren = [];
 
         primitives.forEach(({ type, value }) => {
             if (type === 'line') {
                 const p1 = toCanvasPoint(value.p1);
                 const p2 = toCanvasPoint(value.p2);
-                children.push(new fabric.Line([
-                    p1.x - centerX,
-                    p1.y - centerY,
-                    p2.x - centerX,
-                    p2.y - centerY
-                ], {
-                    left: 0,
-                    top: 0,
-                    stroke: '#222222',
-                    strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
-                    strokeLineCap: 'round',
-                    originX: 'center',
-                    originY: 'center'
-                }));
+                const centerPath = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
+                const dx = p2.x - p1.x;
+                const dy = p2.y - p1.y;
+                const length = Math.hypot(dx, dy) || 1;
+                const halfGauge = gaugePx / 2;
+                const railPaths = gaugePx > 0 ? [
+                    `M ${p1.x - dy / length * halfGauge} ${p1.y + dx / length * halfGauge} L ${p2.x - dy / length * halfGauge} ${p2.y + dx / length * halfGauge}`,
+                    `M ${p1.x + dy / length * halfGauge} ${p1.y - dx / length * halfGauge} L ${p2.x + dy / length * halfGauge} ${p2.y - dx / length * halfGauge}`
+                ] : [];
+                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
             } else if (type === 'arc') {
                 const p1 = toCanvasPoint(value.p1);
                 const p2 = toCanvasPoint(value.p2);
@@ -1971,85 +1981,73 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                 if (!Number.isFinite(radius) || radius <= 0) return;
 
                 const theta1 = Math.atan2(p1.y - center.y, p1.x - center.x) * 180 / Math.PI;
-                const thetaSweep1 = normalizeAngle(theta1 + 90);
-                const thetaSweep0 = normalizeAngle(theta1 - 90);
-                const direction = Number(value.direction);
-                const sweepFlag = Number.isFinite(direction)
-                    ? (angleDifference(thetaSweep1, direction) <= angleDifference(thetaSweep0, direction) ? 1 : 0)
-                    : (Number(value.angle) >= 0 ? 1 : 0);
-                const largeArcFlag = Math.abs(Number(value.angle || 0)) >= 180 ? 1 : 0;
-                const d = `M ${p1.x - centerX} ${p1.y - centerY} A ${radius} ${radius} 0 ${largeArcFlag} ${sweepFlag} ${p2.x - centerX} ${p2.y - centerY}`;
-                children.push(new fabric.Path(d, {
-                    left: 0,
-                    top: 0,
-                    fill: null,
-                    stroke: '#222222',
-                    strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
-                    strokeLineCap: 'round',
-                    originX: 'center',
-                    originY: 'center'
-                }));
+                const theta2 = Math.atan2(p2.y - center.y, p2.x - center.x) * 180 / Math.PI;
+                const clockwiseSweep = normalizeAngle(theta2 - theta1);
+                const counterclockwiseSweep = 360 - clockwiseSweep;
+                const arcAngle = Number(value.angle);
+                const arcSize = Number.isFinite(arcAngle) ? Math.abs(arcAngle) : NaN;
+                const sweepFlag = Number.isFinite(arcSize)
+                    ? (Math.abs(clockwiseSweep - arcSize) <= Math.abs(counterclockwiseSweep - arcSize) ? 1 : 0)
+                    : (clockwiseSweep <= 180 ? 1 : 0);
+                const largeArcFlag = Number.isFinite(arcSize) && arcSize >= 180 ? 1 : 0;
+                const centerPath = arcPath(p1, p2, radius, largeArcFlag, sweepFlag);
+                const halfGauge = gaugePx / 2;
+                const p1Angle = Math.atan2(p1.y - center.y, p1.x - center.x);
+                const p2Angle = Math.atan2(p2.y - center.y, p2.x - center.x);
+                const railPaths = gaugePx > 0 ? [1, -1].map(side => {
+                    const railRadius = radius + side * halfGauge;
+                    const start = {
+                        x: center.x + Math.cos(p1Angle) * railRadius,
+                        y: center.y + Math.sin(p1Angle) * railRadius
+                    };
+                    const end = {
+                        x: center.x + Math.cos(p2Angle) * railRadius,
+                        y: center.y + Math.sin(p2Angle) * railRadius
+                    };
+                    return arcPath(start, end, railRadius, largeArcFlag, sweepFlag);
+                }) : [];
+                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
             } else if (type === 'bezier') {
+                let centerPath;
+                let approximation = Array.isArray(value.approximation)
+                    ? value.approximation.map(toCanvasPoint)
+                    : [];
                 if (!Array.isArray(value.cp1) || !Array.isArray(value.cp2) ||
                     !Array.isArray(value.cp3) || !Array.isArray(value.cp4)) {
                     if (Array.isArray(value.approximation) && value.approximation.length > 1) {
-                        const d = value.approximation.map((coord, index) => {
-                            const point = toCanvasPoint(coord);
-                            return `${index === 0 ? 'M' : 'L'} ${point.x - centerX} ${point.y - centerY}`;
-                        }).join(' ');
-                        children.push(new fabric.Path(d, {
-                            left: 0,
-                            top: 0,
-                            fill: null,
-                            stroke: '#222222',
-                            strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
-                            strokeLineCap: 'round',
-                            originX: 'center',
-                            originY: 'center'
-                        }));
+                        centerPath = pathFromPoints(approximation);
                     }
-                    return;
+                } else {
+                    const cp1 = toCanvasPoint(value.cp1);
+                    const cp2 = toCanvasPoint(value.cp2);
+                    const cp3 = toCanvasPoint(value.cp3);
+                    const cp4 = toCanvasPoint(value.cp4);
+                    centerPath = `M ${cp1.x} ${cp1.y} C ${cp2.x} ${cp2.y} ${cp3.x} ${cp3.y} ${cp4.x} ${cp4.y}`;
+
+                    if (approximation.length < 2) {
+                        approximation = Array.from({ length: 25 }, (_, index) => {
+                            const t = index / 24;
+                            const mt = 1 - t;
+                            return {
+                                x: mt ** 3 * cp1.x + 3 * mt ** 2 * t * cp2.x + 3 * mt * t ** 2 * cp3.x + t ** 3 * cp4.x,
+                                y: mt ** 3 * cp1.y + 3 * mt ** 2 * t * cp2.y + 3 * mt * t ** 2 * cp3.y + t ** 3 * cp4.y
+                            };
+                        });
+                    }
                 }
-                const cp1 = toCanvasPoint(value.cp1);
-                const cp2 = toCanvasPoint(value.cp2);
-                const cp3 = toCanvasPoint(value.cp3);
-                const cp4 = toCanvasPoint(value.cp4);
-                if (cp1 && cp2 && cp3 && cp4) {
-                    const d = `M ${cp1.x - centerX} ${cp1.y - centerY} C ${cp2.x - centerX} ${cp2.y - centerY} ${cp3.x - centerX} ${cp3.y - centerY} ${cp4.x - centerX} ${cp4.y - centerY}`;
-                    children.push(new fabric.Path(d, {
-                        left: 0,
-                        top: 0,
-                        fill: null,
-                        stroke: '#222222',
-                        strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
-                        strokeLineCap: 'round',
-                        originX: 'center',
-                        originY: 'center'
-                    }));
-                } else if (Array.isArray(value.approximation) && value.approximation.length > 1) {
-                    const d = value.approximation.map((coord, index) => {
-                        const point = toCanvasPoint(coord);
-                        return `${index === 0 ? 'M' : 'L'} ${point.x - centerX} ${point.y - centerY}`;
-                    }).join(' ');
-                    children.push(new fabric.Path(d, {
-                        left: 0,
-                        top: 0,
-                        fill: null,
-                        stroke: '#222222',
-                        strokeWidth: Math.max(1, Number(value.width || 0.9) * safeScale),
-                        strokeLineCap: 'round',
-                        originX: 'center',
-                        originY: 'center'
-                    }));
-                }
+                if (!centerPath) return;
+                const railPaths = gaugePx > 0 && approximation.length > 1
+                    ? [-gaugePx / 2, gaugePx / 2].map(distance =>
+                        pathFromPoints(offsetPolyline(approximation, distance)))
+                    : [];
+                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
             }
         });
 
+        const children = [...ballastChildren, ...railChildren, ...centerChildren];
         if (children.length === 0) return;
 
         const group = new fabric.Group(children, {
-            left: centerX,
-            top: centerY,
             originX: 'center',
             originY: 'center',
             angle: 0,
@@ -2065,9 +2063,9 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
             return {
                 id: endpointId,
                 jointGroup: 'rail-end',
-                relX: point.x - centerX,
-                relY: point.y - centerY,
-                facingAngle: Number(endpoint.direction || 0)
+                relX: point.x - group.left,
+                relY: point.y - group.top,
+                facingAngle: normalizeAngle(90 - Number(endpoint.direction || 0))
             };
         }).filter(Boolean);
 
