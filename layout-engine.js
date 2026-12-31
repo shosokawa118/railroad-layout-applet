@@ -1824,6 +1824,14 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
     const layoutAttributes = omrifLayout.attributes || {};
     const layoutLength = Number(layoutAttributes.length);
     const layoutWidth = Number(layoutAttributes.width);
+    const unitToMm = {
+        mm: 1,
+        cm: 10,
+        m: 1000,
+        in: 25.4,
+        inch: 25.4,
+        ft: 304.8
+    }[(layoutAttributes.units || 'cm').toLowerCase()] || 10;
 
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
     const addPointToBounds = (coord) => {
@@ -1852,40 +1860,32 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
     const canvasWidth = canvas.getWidth();
     const canvasHeight = canvas.getHeight();
     const sourceWidth = Number.isFinite(layoutLength) && layoutLength > 0
-        ? layoutLength
-        : Math.max(maxX - minX, 1);
+        ? layoutLength * unitToMm
+        : Math.max((maxX - minX) * unitToMm, 1);
     const sourceHeight = Number.isFinite(layoutWidth) && layoutWidth > 0
-        ? layoutWidth
-        : Math.max(maxY - minY, 1);
+        ? layoutWidth * unitToMm
+        : Math.max((maxY - minY) * unitToMm, 1);
     const scale = Math.min((canvasWidth - 40) / sourceWidth, (canvasHeight - 40) / sourceHeight);
-    const safeScale = Number.isFinite(scale) && scale > 0 ? scale : 1;
+    const fitZoom = Number.isFinite(scale) && scale > 0 ? scale : 1;
     const layoutCenterX = sourceWidth / 2;
     const layoutCenterY = sourceHeight / 2;
-    const offsetX = canvasWidth / 2 - layoutCenterX * safeScale;
-    const offsetY = canvasHeight / 2 - layoutCenterY * safeScale;
+    const offsetX = canvasWidth / 2 - layoutCenterX * fitZoom;
+    const offsetY = canvasHeight / 2 - layoutCenterY * fitZoom;
 
     const toCanvasPoint = (coord) => ({
-        x: Number(coord[0]) * safeScale + offsetX,
-        y: Number(coord[1]) * safeScale + offsetY
+        x: Number(coord[0]) * unitToMm,
+        y: Number(coord[1]) * unitToMm
     });
 
     const normalizeAngle = (angle) => ((angle % 360) + 360) % 360;
     const activeSystem = typeof currentSystemId === 'string'
         ? railCatalog.systems[currentSystemId]
         : null;
-    const unitToMm = {
-        mm: 1,
-        cm: 10,
-        m: 1000,
-        in: 25.4,
-        inch: 25.4,
-        ft: 304.8
-    }[(layoutAttributes.units || 'cm').toLowerCase()] || 10;
-    const gaugePx = Number.isFinite(activeSystem?.gauge) && activeSystem.gauge > 0
-        ? activeSystem.gauge / unitToMm * safeScale
+    const gaugeUnits = Number.isFinite(activeSystem?.gauge) && activeSystem.gauge > 0
+        ? activeSystem.gauge
         : 0;
-    const ballastWidthPx = Number.isFinite(activeSystem?.ballastWidth) && activeSystem.ballastWidth > 0
-        ? activeSystem.ballastWidth / unitToMm * safeScale
+    const ballastWidthUnits = Number.isFinite(activeSystem?.ballastWidth) && activeSystem.ballastWidth > 0
+        ? activeSystem.ballastWidth
         : 0;
     const railStrokeWidth = 1.5;
     const createOmrifPath = (pathData, stroke, strokeWidth) => {
@@ -1918,16 +1918,16 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
         };
     });
     const appendTrackPaths = (ballastChildren, railChildren, centerChildren, centerPath, railPaths, drawingWidth) => {
-        if (ballastWidthPx > 0) {
-            ballastChildren.push(createOmrifPath(centerPath, '#888888', ballastWidthPx));
+        if (ballastWidthUnits > 0) {
+            ballastChildren.push(createOmrifPath(centerPath, '#888888', ballastWidthUnits));
         }
-        if (gaugePx > 0 && railPaths.length === 2) {
+        if (gaugeUnits > 0 && railPaths.length === 2) {
             railPaths.forEach(path => railChildren.push(createOmrifPath(path, '#222222', railStrokeWidth)));
         } else {
             centerChildren.push(createOmrifPath(
                 centerPath,
                 '#222222',
-                Math.max(1, Number(drawingWidth || 0.9) * safeScale)
+                Math.max(1, Number(drawingWidth || 0.9) * unitToMm)
             ));
         }
     };
@@ -1967,8 +1967,8 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                 const dx = p2.x - p1.x;
                 const dy = p2.y - p1.y;
                 const length = Math.hypot(dx, dy) || 1;
-                const halfGauge = gaugePx / 2;
-                const railPaths = gaugePx > 0 ? [
+                const halfGauge = gaugeUnits / 2;
+                const railPaths = gaugeUnits > 0 ? [
                     `M ${p1.x - dy / length * halfGauge} ${p1.y + dx / length * halfGauge} L ${p2.x - dy / length * halfGauge} ${p2.y + dx / length * halfGauge}`,
                     `M ${p1.x + dy / length * halfGauge} ${p1.y - dx / length * halfGauge} L ${p2.x + dy / length * halfGauge} ${p2.y - dx / length * halfGauge}`
                 ] : [];
@@ -1977,7 +1977,7 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                 const p1 = toCanvasPoint(value.p1);
                 const p2 = toCanvasPoint(value.p2);
                 const center = toCanvasPoint(value.center);
-                const radius = Number(value.radius || 0) * safeScale;
+                const radius = Number(value.radius || 0) * unitToMm;
                 if (!Number.isFinite(radius) || radius <= 0) return;
 
                 const theta1 = Math.atan2(p1.y - center.y, p1.x - center.x) * 180 / Math.PI;
@@ -1991,10 +1991,10 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                     : (clockwiseSweep <= 180 ? 1 : 0);
                 const largeArcFlag = Number.isFinite(arcSize) && arcSize >= 180 ? 1 : 0;
                 const centerPath = arcPath(p1, p2, radius, largeArcFlag, sweepFlag);
-                const halfGauge = gaugePx / 2;
+                const halfGauge = gaugeUnits / 2;
                 const p1Angle = Math.atan2(p1.y - center.y, p1.x - center.x);
                 const p2Angle = Math.atan2(p2.y - center.y, p2.x - center.x);
-                const railPaths = gaugePx > 0 ? [1, -1].map(side => {
+                const railPaths = gaugeUnits > 0 ? [1, -1].map(side => {
                     const railRadius = radius + side * halfGauge;
                     const start = {
                         x: center.x + Math.cos(p1Angle) * railRadius,
@@ -2036,8 +2036,8 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
                     }
                 }
                 if (!centerPath) return;
-                const railPaths = gaugePx > 0 && approximation.length > 1
-                    ? [-gaugePx / 2, gaugePx / 2].map(distance =>
+                const railPaths = gaugeUnits > 0 && approximation.length > 1
+                    ? [-gaugeUnits / 2, gaugeUnits / 2].map(distance =>
                         pathFromPoints(offsetPolyline(approximation, distance)))
                     : [];
                 appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
@@ -2107,8 +2107,7 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
     });
 
     canvas.discardActiveObject();
-    canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
-    canvas.setZoom(1);
+    canvas.setViewportTransform([fitZoom, 0, 0, fitZoom, offsetX, offsetY]);
     updateJointIndicators();
     canvas.requestRenderAll();
     updateUIState();
