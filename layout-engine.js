@@ -1310,7 +1310,7 @@ function addFlexibleRailToCanvas(canvas, partId, options = {}) {
     }
 
     // 初期生成時は非ロック、再生成時はオプション参照
-    const endIsLocked = options.startPartOptions ? options.endPartOptions.isLocked : false;
+    const endIsLocked = options.endPartOptions?.isLocked ?? false;
 
     const endRail = new fabric.Group([...endBaseObjects, ...endRailObjects, ...endTextObjects], {
         left: endCenterX,
