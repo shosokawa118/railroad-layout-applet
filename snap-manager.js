@@ -147,7 +147,8 @@ function applyClusterSnapLogic(movedRail) {
         const mRail = bestSnap.movedRail;
         const isLockedFlexibleRail = mRail.customData && 
                                      (mRail.customData.railType === 'flexible_start' || mRail.customData.railType === 'flexible_end') &&
-                                     mRail.customData.flexibleId;
+                                     mRail.customData.flexibleId &&
+                                     mRail.customData.partOptions?.isLocked === true;
 
         if (isLockedFlexibleRail) {
             // --- 変形ロック中のフレキシブルレールの吸着処理 ---
