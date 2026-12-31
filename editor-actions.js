@@ -1230,7 +1230,7 @@ document.addEventListener('keydown', (e) => {
                 break;
             case ',': // Ctrl + , でノード補正ダイアログを開く
                 e.preventDefault();
-                openNodeOffsetDialog();
+                openRailOptionsDialog();
                 break;
             case 'a':
                 e.preventDefault();
