@@ -72,7 +72,9 @@ function setJointDisplayMode(mode) {
     saveUserSetting('jointDisplaySelect', mode);
 
     updateJointIndicators();
-    canvas.requestRenderAll();
+    if (canvas) {
+        canvas.requestRenderAll();
+    }
 }
 
 console.log(`基本エンジン（JS）が読み込まれました: ${ENGINE_VERSION}`);
