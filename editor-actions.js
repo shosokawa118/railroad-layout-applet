@@ -507,12 +507,9 @@ function selectConnectedRails() {
     const activeObj = canvas.getActiveObject();
     if (!activeObj) return;
 
-    let selectedRails = [];
-    if (activeObj.type === 'activeSelection') {
-        selectedRails = activeObj.getObjects().filter(o => o && o.customData && o.customData.isRail);
-    } else if (activeObj.customData && activeObj.customData.isRail) {
-        selectedRails = [activeObj];
-    }
+    const selectedRails = getMovedRailIds(activeObj)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     if (selectedRails.length === 0) return;
 
