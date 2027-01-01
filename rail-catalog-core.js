@@ -87,8 +87,37 @@ const railCatalog = {
             libraryFile: "rail-catalog-peco-streamline80.js"
         }
     },
-    items: {}
+    items: {},
+    userItems: {}
 };
+
+function getRailCatalogItem(partId) {
+    if (!partId || !railCatalog) return null;
+    return railCatalog.items[partId] || railCatalog.userItems[partId] || null;
+}
+
+function getRailCatalogNode(partId, nodeId) {
+    const catalogItem = getRailCatalogItem(partId);
+    return Array.isArray(catalogItem?.nodes)
+        ? catalogItem.nodes.find(node => node && node.id === nodeId) || null
+        : null;
+}
+
+function registerUserCatalogParts(partsMap) {
+    if (!partsMap || typeof partsMap !== 'object' || Array.isArray(partsMap)) {
+        throw new TypeError("partsMap must be an object.");
+    }
+
+    Object.entries(partsMap).forEach(([partId, part]) => {
+        if (!partId || !part || typeof part !== 'object') {
+            throw new TypeError(`Invalid user catalog item: ${partId}`);
+        }
+        if (railCatalog.items[partId]) {
+            throw new Error(`User catalog item conflicts with built-in catalog: ${partId}`);
+        }
+        railCatalog.userItems[partId] = part;
+    });
+}
 
 /**
  * 各個別ライブラリファイルからパーツデータを追加登録するための共通関数

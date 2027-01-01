@@ -161,7 +161,7 @@ function applyClusterSnapLogic(movedRail) {
                 throw new Error(`[applyClusterSnapLogic] Complete 3-piece set not found for locked flexibleId: ${flexId}`);
             }
 
-            const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];
+            const mCatalogNode = getRailCatalogNode(mRail.customData.partId, bestSnap.mNode.nodeId);
             const mEffDef = getEffectiveNodeDef(mRail, mCatalogNode);
 
             // 相手ノードの角度から、この仮想レールが向くべき目標角度を算出
@@ -201,7 +201,7 @@ function applyClusterSnapLogic(movedRail) {
 
         } else if (movedRail.type === 'activeSelection') {
             // --- 通常の activeSelection 吸着処理 ---
-            const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];
+            const mCatalogNode = getRailCatalogNode(mRail.customData.partId, bestSnap.mNode.nodeId);
             const mEffDef = getEffectiveNodeDef(mRail, mCatalogNode);
             
             let targetRailAngle = (bestSnap.oNode.angle - mEffDef.facingAngle + 180) % 360;
@@ -225,7 +225,7 @@ function applyClusterSnapLogic(movedRail) {
             movedRail.setCoords();
         } else {
             // --- 通常の単体レール吸着処理 ---
-            const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];
+            const mCatalogNode = getRailCatalogNode(mRail.customData.partId, bestSnap.mNode.nodeId);
             const mEffDef = getEffectiveNodeDef(mRail, mCatalogNode);
             
             let targetRailAngle = (bestSnap.oNode.angle - mEffDef.facingAngle + 180) % 360;

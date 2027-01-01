@@ -180,6 +180,40 @@ function generateGenericRailData(catalogItem, options = {}) {
                 }
             }
         }
+        else if (shape.type === "polyline" && Array.isArray(shape.points) && shape.points.length > 1) {
+            const offsetPoints = distance => shape.points.map((point, index) => {
+                const previous = shape.points[Math.max(0, index - 1)];
+                const next = shape.points[Math.min(shape.points.length - 1, index + 1)];
+                const dx = next.x - previous.x;
+                const dy = next.y - previous.y;
+                const length = Math.hypot(dx, dy) || 1;
+                return {
+                    x: point.x - dy / length * distance,
+                    y: point.y + dx / length * distance
+                };
+            });
+            const toPath = points => points
+                .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
+                .join(' ');
+            const centerPoints = shape.points;
+
+            if (shapeBallastWidth > 0) {
+                const leftPoints = offsetPoints(halfW);
+                const rightPoints = offsetPoints(-halfW).reverse();
+                const outline = [...leftPoints, ...rightPoints];
+                basePaths.push(`${toPath(outline)} Z`);
+                outline.forEach(point => updateBounds(point.x, point.y));
+            } else {
+                centerPoints.forEach(point => updateBounds(point.x, point.y));
+            }
+
+            if (shouldRenderRails) {
+                railPaths.push(toPath(offsetPoints(-halfGauge)));
+                railPaths.push(toPath(offsetPoints(halfGauge)));
+            } else if (shouldRenderSingleCenterLine) {
+                railPaths.push(toPath(centerPoints));
+            }
+        }
         else if (shape.type === "line") {
             const len = shape.length;
             const shapeAngle = shape.angle || 0;
@@ -415,7 +449,7 @@ function getEffectiveNodeDef(rail, catalogNode) {
         const isFlexibleStart = railType === 'flexible_start';
         const isFlexibleEnd = railType === 'flexible_end';
         
-        const catalogItem = railCatalog.items[rail.customData.partId];
+        const catalogItem = getRailCatalogItem(rail.customData.partId);
         
         if ((catalogItem && catalogItem.dynamicType === 'variable-straight') || isFlexibleStart || isFlexibleEnd) {
             let currentLength = (catalogItem && catalogItem.defaultLength) || 0;
@@ -460,7 +494,7 @@ function getAbsoluteNodePos(rail) {
     if (!rail || !rail.customData) return [];
     
     // カタログからではなく customData.nodes を優先的に参照するように変更
-    const nodesSource = rail.customData.nodes || (railCatalog.items[rail.customData.partId] ? railCatalog.items[rail.customData.partId].nodes : null);
+    const nodesSource = rail.customData.nodes || getRailCatalogItem(rail.customData.partId)?.nodes || null;
     if (!nodesSource) return [];
     
     const cx = rail.customData.geoCenterX || 0;
@@ -512,7 +546,7 @@ function getEffectiveCatalogItem(rail) {
         throw new TypeError("rail.customData.partId is missing.");
     }
 
-    const rawCatalog = railCatalog.items[partId];
+    const rawCatalog = getRailCatalogItem(partId);
     if (!rawCatalog) {
         throw new TypeError(`Catalog item not found for partId: ${partId}`);
     }

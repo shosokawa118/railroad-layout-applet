@@ -13,7 +13,7 @@
  *   Fabricオブジェクトの現在位置・回転角から、各接続ノードのキャンバス絶対座標および絶対対向角を算出。
  * 
  * - canConnectNodes(railA: fabric.Object, nodeAId: number, railB: fabric.Object, nodeBId: number): boolean
- *   2つのレールオブジェクトとそのノードIDを受け取り、内部でノードデータとカタログ（`railCatalog.items`）を取り出して
+ *   2つのレールオブジェクトとそのノードIDを受け取り、内部でノードデータとカタログ定義を取り出して
  *   `isJointCompatible(nodeA, catalogA, nodeB, catalogB)` へ委譲。系統・ジョイナー・システムの互換性を判定する。
  * 
  * - isNodePositionCompatible(nodeA: Object, nodeB: Object, maxDist?: number, maxAngleError?: number): boolean
@@ -151,7 +151,7 @@ function configureControls(fabricObj) {
         fabricObj.customData.partId && 
         railCatalog && 
         railCatalog.items
-    ) ? railCatalog.items[fabricObj.customData.partId] : null;
+    ) ? getRailCatalogItem(fabricObj.customData.partId) : null;
 
     const railType = fabricObj.customData ? fabricObj.customData.railType : null;
 
@@ -201,7 +201,7 @@ function configureControls(fabricObj) {
  */
 function findTargetNodeForAutoConnect(parentRail) {
     if (!parentRail || !parentRail.customData) return null;
-    const catalog = railCatalog.items[parentRail.customData.partId];
+    const catalog = getRailCatalogItem(parentRail.customData.partId);
     if (!catalog || !catalog.nodes || catalog.nodes.length === 0) return null;
 
     const railId = parentRail.customData.instanceId;
@@ -233,7 +233,7 @@ function alignRailToParentNode(newRail, parentRail, parentNodeId) {
     const parentNode = parentNodes.find(n => n.nodeId === parentNodeId);
     if (!parentNode) return false;
 
-    const newCatalog = railCatalog.items[newRail.customData.partId];
+    const newCatalog = getRailCatalogItem(newRail.customData.partId);
     if (!newCatalog || !newCatalog.nodes || newCatalog.nodes.length === 0) return false;
 
     const newRailNodes = newCatalog.nodes;
@@ -445,7 +445,7 @@ function handleVariableRailScaling(e) {
     const target = e.target;
     if (!target || !target.customData || !e.transform) return;
 
-    const rawCatalog = railCatalog.items[target.customData.partId];
+    const rawCatalog = getRailCatalogItem(target.customData.partId);
     if (!rawCatalog) return;
 
     const railType = target.customData.railType;
@@ -528,7 +528,7 @@ function handleVariableRailScaling(e) {
 function handleVariableRailResizeEnd(rail, corner) {
     if (!rail || !rail.customData) return;
     
-    const catalogItem = railCatalog.items[rail.customData.partId];
+    const catalogItem = getRailCatalogItem(rail.customData.partId);
     if (!catalogItem) return;
 
     const railType = rail.customData.railType;
@@ -748,7 +748,7 @@ function updateRailTextOrientation(target) {
 function addRailToCanvas(partId, options = {}) {
     if (!canvas) return null;
 
-    const catalogItem = railCatalog.items[partId];
+    const catalogItem = getRailCatalogItem(partId);
     if (!catalogItem) {
         console.error(`[${ENGINE_VERSION}] 該当パーツが見つかりません (partId: "${partId}")`);
         return null;
@@ -768,7 +768,14 @@ function addRailToCanvas(partId, options = {}) {
         const geoData = generateGenericRailData(catalogItem, options);
 
         const baseObjects = geoData.basePaths.map(pStr => new fabric.Path(pStr, { fill: '#888888', stroke: null, originX: 'center', originY: 'center' }));
-        const railObjects = geoData.railPaths.map(pStr => new fabric.Path(pStr, { fill: null, stroke: '#222222', strokeWidth: 1.5, strokeLineCap: 'round', originX: 'center', originY: 'center' }));
+        const railObjects = geoData.railPaths.map(pStr => new fabric.Path(pStr, {
+            fill: null,
+            stroke: '#222222',
+            strokeWidth: 1.5,
+            strokeLineCap: catalogItem.strokeLineCap || 'round',
+            originX: 'center',
+            originY: 'center'
+        }));
 
         // テキストオブジェクトの生成
         const textObjects = [];
@@ -974,7 +981,7 @@ function addRailToCanvas(partId, options = {}) {
  * @returns {Array<fabric.Object>} [startRail, bridgeGroup, endRail] のFabricオブジェクト配列
  */
 function addFlexibleRailToCanvas(canvas, partId, options = {}) {
-    const catalogItem = railCatalog.items[partId];
+    const catalogItem = getRailCatalogItem(partId);
 
     // --- 0. 必須引数の存在判定 (Fail-First原則) ---
     if (!canvas) {
@@ -1405,7 +1412,7 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
 
     // 2. カタログ定義 shapes 準拠のサンプリングによるブリッジ内部オブジェクト群の生成
     const partId = bridgeGroup.customData.partId || startRail.customData.partId;
-    const catalogItem = railCatalog.items[partId];
+    const catalogItem = getRailCatalogItem(partId);
     const sys = railCatalog.systems[catalogItem.systemId];
 
     let defaultBallastWidth;
@@ -1756,14 +1763,18 @@ function exportLayoutData() {
 
     const rails = canvas.getObjects().filter(obj => obj && obj.customData && obj.customData.isRail);
     const systemSet = new Set();
+    const userCatalog = {};
     const railList = [];
 
     rails.forEach((rail) => {
         const partId = rail.customData ? rail.customData.partId : null;
-        const catalogItem = (railCatalog && railCatalog.items) ? railCatalog.items[partId] : null;
+        const catalogItem = getRailCatalogItem(partId);
 
         if (catalogItem && catalogItem.systemId) {
             systemSet.add(catalogItem.systemId);
+        }
+        if (catalogItem && railCatalog.userItems[partId]) {
+            userCatalog[partId] = JSON.parse(JSON.stringify(catalogItem));
         }
 
         // 基本座標のみを明示的に抽出
@@ -1786,6 +1797,7 @@ function exportLayoutData() {
     return {
         version: ENGINE_VERSION,
         systems: Array.from(systemSet),
+        userCatalog,
         rails: railList,
         joints: globalJoints.map(j => ({
             railA: j.railA,
@@ -1796,9 +1808,173 @@ function exportLayoutData() {
     };
 }
 
+function createOmrifCatalogItem(part, endpointsById, unitToMm, systemId) {
+    const drawing = part.drawing || {};
+    const primitives = [];
+    (drawing.lines || []).forEach(value => primitives.push({ type: 'line', value }));
+    (drawing.arcs || []).forEach(value => primitives.push({ type: 'arc', value }));
+    (drawing.beziers || []).forEach(value => primitives.push({ type: 'bezier', value }));
+
+    if (primitives.length === 0) {
+        (part.routes || []).forEach(route => {
+            (route.route || []).forEach(value => {
+                if (value.type === 'line' || value.type === 'arc' || value.type === 'bezier') {
+                    primitives.push({ type: value.type, value });
+                }
+            });
+        });
+    }
+    if (primitives.length === 0) return null;
+
+    const toMmPoint = point => ({
+        x: Number(point[0]) * unitToMm,
+        y: Number(point[1]) * unitToMm
+    });
+    const partPoints = [];
+    const addPartPoint = point => {
+        if (Array.isArray(point) && point.length >= 2 &&
+            Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]))) {
+            partPoints.push(toMmPoint(point));
+        }
+    };
+
+    primitives.forEach(({ type, value }) => {
+        if (type === 'line' || type === 'arc') {
+            addPartPoint(value.p1);
+            addPartPoint(value.p2);
+            if (type === 'arc') addPartPoint(value.center);
+        } else {
+            ['cp1', 'cp2', 'cp3', 'cp4'].forEach(key => addPartPoint(value[key]));
+            (value.approximation || []).forEach(addPartPoint);
+        }
+    });
+    if (partPoints.length === 0) return null;
+
+    const minX = Math.min(...partPoints.map(point => point.x));
+    const maxX = Math.max(...partPoints.map(point => point.x));
+    const minY = Math.min(...partPoints.map(point => point.y));
+    const maxY = Math.max(...partPoints.map(point => point.y));
+    const origin = { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+    const toLocalPoint = point => {
+        const absolute = toMmPoint(point);
+        return { x: absolute.x - origin.x, y: absolute.y - origin.y };
+    };
+    const normalizeAngle = angle => ((angle % 360) + 360) % 360;
+    const lineShape = (start, end) => {
+        const dx = end.x - start.x;
+        const dy = end.y - start.y;
+        return {
+            type: 'line',
+            length: Math.hypot(dx, dy),
+            angle: Math.atan2(dy, dx) * 180 / Math.PI,
+            offsetX: (start.x + end.x) / 2,
+            offsetY: (start.y + end.y) / 2
+        };
+    };
+    const shapes = [];
+
+    primitives.forEach(({ type, value }) => {
+        if (type === 'line') {
+            shapes.push(lineShape(toLocalPoint(value.p1), toLocalPoint(value.p2)));
+            return;
+        }
+
+        if (type === 'arc') {
+            const start = toLocalPoint(value.p1);
+            const end = toLocalPoint(value.p2);
+            const center = toLocalPoint(value.center);
+            const radius = Number(value.radius) * unitToMm;
+            if (!Number.isFinite(radius) || radius <= 0) return;
+
+            const startAngle = Math.atan2(start.y - center.y, start.x - center.x) * 180 / Math.PI;
+            const endAngle = Math.atan2(end.y - center.y, end.x - center.x) * 180 / Math.PI;
+            const clockwiseSweep = normalizeAngle(endAngle - startAngle);
+            const counterclockwiseSweep = clockwiseSweep - 360;
+            const expectedAngle = Math.abs(Number(value.angle));
+            const arcAngle = Number.isFinite(expectedAngle)
+                ? (Math.abs(clockwiseSweep - expectedAngle) <= Math.abs(Math.abs(counterclockwiseSweep) - expectedAngle)
+                    ? clockwiseSweep
+                    : counterclockwiseSweep)
+                : (clockwiseSweep <= 180 ? clockwiseSweep : counterclockwiseSweep);
+            shapes.push({
+                type: 'arc',
+                radius,
+                startAngle,
+                arcAngle,
+                centerX: center.x,
+                centerY: center.y
+            });
+            return;
+        }
+
+        let points = Array.isArray(value.approximation) && value.approximation.length > 1
+            ? value.approximation.map(toLocalPoint)
+            : [];
+        if (points.length < 2 &&
+            ['cp1', 'cp2', 'cp3', 'cp4'].every(key => Array.isArray(value[key]))) {
+            const [p0, p1, p2, p3] = ['cp1', 'cp2', 'cp3', 'cp4'].map(key => toLocalPoint(value[key]));
+            points = Array.from({ length: 25 }, (_, index) => {
+                const t = index / 24;
+                const mt = 1 - t;
+                return {
+                    x: mt ** 3 * p0.x + 3 * mt ** 2 * t * p1.x + 3 * mt * t ** 2 * p2.x + t ** 3 * p3.x,
+                    y: mt ** 3 * p0.y + 3 * mt ** 2 * t * p1.y + 3 * mt * t ** 2 * p2.y + t ** 3 * p3.y
+                };
+            });
+        }
+        if (points.length > 1) {
+            shapes.push({ type: 'polyline', points });
+        }
+    });
+    if (shapes.length === 0) return null;
+
+    const nodes = (part['endpoint-ids'] || []).map(endpointId => {
+        const endpoint = endpointsById.get(endpointId);
+        if (!endpoint?.coord) return null;
+        const point = toLocalPoint(endpoint.coord);
+        return {
+            id: endpointId,
+            jointType: 'rail-end',
+            relX: point.x,
+            relY: point.y,
+            facingAngle: normalizeAngle(270 - Number(endpoint.direction || 0))
+        };
+    }).filter(Boolean);
+
+    const type = part.attributes?.type || 'unknown';
+    const lowerType = String(type).toLowerCase();
+    const category = /turnout|switch|crossover|threeway|double-slip/.test(lowerType)
+        ? 'turnout'
+        : /curve|arc/.test(lowerType)
+            ? 'curve'
+            : /straight|flex/.test(lowerType)
+                ? 'straight'
+                : 'other';
+    const activeSystem = systemId ? railCatalog.systems[systemId] : null;
+    if (!activeSystem) {
+        shapes.forEach(shape => {
+            shape.gauge = 0;
+        });
+    }
+
+    return {
+        origin,
+        item: {
+            systemId: activeSystem ? systemId : null,
+            category,
+            name: `${type} ${part.attributes?.id || part.attributes?.guid || ''}`.trim(),
+            description: 'Imported from AnyRail OMRIF',
+            strokeLineCap: 'butt',
+            ballastWidth: Number.isFinite(activeSystem?.ballastWidth) ? activeSystem.ballastWidth : 0,
+            nodes,
+            shapes
+        }
+    };
+}
+
 /**
  * AnyRail OMRIF JSON を、現在のキャンバス座標系へ読み込む。
- * OMRIF の drawing データを直接描画し、endpoint-ids と connections を接続情報として保持する。
+ * drawing geometry becomes catalog shapes; endpoint-ids and connections become nodes and joints.
  */
 async function importOmrifLayout(layoutData, isOverwrite = true) {
     if (!canvas) return false;
@@ -1872,230 +2048,37 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
     const offsetX = canvasWidth / 2 - layoutCenterX * fitZoom;
     const offsetY = canvasHeight / 2 - layoutCenterY * fitZoom;
 
-    const toCanvasPoint = (coord) => ({
-        x: Number(coord[0]) * unitToMm,
-        y: Number(coord[1]) * unitToMm
-    });
-
-    const normalizeAngle = (angle) => ((angle % 360) + 360) % 360;
-    const activeSystem = typeof currentSystemId === 'string'
-        ? railCatalog.systems[currentSystemId]
-        : null;
-    const gaugeUnits = Number.isFinite(activeSystem?.gauge) && activeSystem.gauge > 0
-        ? activeSystem.gauge
-        : 0;
-    const ballastWidthUnits = Number.isFinite(activeSystem?.ballastWidth) && activeSystem.ballastWidth > 0
-        ? activeSystem.ballastWidth
-        : 0;
-    const railStrokeWidth = 1.5;
-    const createOmrifPath = (pathData, stroke, strokeWidth) => {
-        const path = new fabric.Path(pathData, {
-            fill: null,
-            stroke,
-            strokeWidth,
-            strokeLineCap: 'butt',
-            originX: 'center',
-            originY: 'center'
-        });
-        path.set({
-            left: path.pathOffset.x,
-            top: path.pathOffset.y
-        });
-        return path;
-    };
-    const pathFromPoints = points => points
-        .map((point, index) => `${index === 0 ? 'M' : 'L'} ${point.x} ${point.y}`)
-        .join(' ');
-    const offsetPolyline = (points, distance) => points.map((point, index) => {
-        const previous = points[Math.max(0, index - 1)];
-        const next = points[Math.min(points.length - 1, index + 1)];
-        const dx = next.x - previous.x;
-        const dy = next.y - previous.y;
-        const length = Math.hypot(dx, dy) || 1;
-        return {
-            x: point.x - dy / length * distance,
-            y: point.y + dx / length * distance
-        };
-    });
-    const appendTrackPaths = (ballastChildren, railChildren, centerChildren, centerPath, railPaths, drawingWidth) => {
-        if (ballastWidthUnits > 0) {
-            ballastChildren.push(createOmrifPath(centerPath, '#888888', ballastWidthUnits));
-        }
-        if (gaugeUnits > 0 && railPaths.length === 2) {
-            railPaths.forEach(path => railChildren.push(createOmrifPath(path, '#222222', railStrokeWidth)));
-        } else {
-            centerChildren.push(createOmrifPath(
-                centerPath,
-                '#222222',
-                Math.max(1, Number(drawingWidth || 0.9) * unitToMm)
-            ));
-        }
-    };
-    const arcPath = (start, end, radius, largeArcFlag, sweepFlag) =>
-        `M ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArcFlag} ${sweepFlag} ${end.x} ${end.y}`;
-
     const endpointToPart = new Map();
 
     omrifLayout.parts.forEach(part => {
         if (!part) return;
-        const drawing = part.drawing || {};
-        const primitives = [];
+        const converted = createOmrifCatalogItem(part, endpointsById, unitToMm, currentSystemId);
+        if (!converted) return;
+        const { item: catalogItem, origin } = converted;
+        const sourceId = String(part.attributes?.guid || `OMRIF-${part.attributes?.id || railCount}`);
+        const partId = `OMRIF:${sourceId}`;
+        registerUserCatalogParts({ [partId]: catalogItem });
 
-        (drawing.lines || []).forEach(line => primitives.push({ type: 'line', value: line }));
-        (drawing.arcs || []).forEach(arc => primitives.push({ type: 'arc', value: arc }));
-        (drawing.beziers || []).forEach(bezier => primitives.push({ type: 'bezier', value: bezier }));
+        const group = addRailToCanvas(partId, { skipAutoConnect: true, skipSelect: true });
+        if (!group || Array.isArray(group)) return;
 
-        if (primitives.length === 0) {
-            (part.routes || []).forEach(route => {
-                (route.route || []).forEach(routePart => {
-                    if (routePart.type === 'line' || routePart.type === 'arc' || routePart.type === 'bezier') {
-                        primitives.push({ type: routePart.type, value: routePart });
-                    }
+        group.customData.instanceId = `omrif-${sourceId}`;
+        group.customData.nodes = JSON.parse(JSON.stringify(catalogItem.nodes));
+        group.set({
+            left: origin.x + group.customData.geoCenterX,
+            top: origin.y + group.customData.geoCenterY,
+            angle: 0
+        });
+        group.setCoords();
+
+        (part['endpoint-ids'] || []).forEach(endpointId => {
+            if (catalogItem.nodes.some(node => node.id === endpointId)) {
+                endpointToPart.set(endpointId, {
+                    railId: group.customData.instanceId,
+                    nodeId: endpointId
                 });
-            });
-        }
-
-        const ballastChildren = [];
-        const railChildren = [];
-        const centerChildren = [];
-
-        primitives.forEach(({ type, value }) => {
-            if (type === 'line') {
-                const p1 = toCanvasPoint(value.p1);
-                const p2 = toCanvasPoint(value.p2);
-                const centerPath = `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`;
-                const dx = p2.x - p1.x;
-                const dy = p2.y - p1.y;
-                const length = Math.hypot(dx, dy) || 1;
-                const halfGauge = gaugeUnits / 2;
-                const railPaths = gaugeUnits > 0 ? [
-                    `M ${p1.x - dy / length * halfGauge} ${p1.y + dx / length * halfGauge} L ${p2.x - dy / length * halfGauge} ${p2.y + dx / length * halfGauge}`,
-                    `M ${p1.x + dy / length * halfGauge} ${p1.y - dx / length * halfGauge} L ${p2.x + dy / length * halfGauge} ${p2.y - dx / length * halfGauge}`
-                ] : [];
-                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
-            } else if (type === 'arc') {
-                const p1 = toCanvasPoint(value.p1);
-                const p2 = toCanvasPoint(value.p2);
-                const center = toCanvasPoint(value.center);
-                const radius = Number(value.radius || 0) * unitToMm;
-                if (!Number.isFinite(radius) || radius <= 0) return;
-
-                const theta1 = Math.atan2(p1.y - center.y, p1.x - center.x) * 180 / Math.PI;
-                const theta2 = Math.atan2(p2.y - center.y, p2.x - center.x) * 180 / Math.PI;
-                const clockwiseSweep = normalizeAngle(theta2 - theta1);
-                const counterclockwiseSweep = 360 - clockwiseSweep;
-                const arcAngle = Number(value.angle);
-                const arcSize = Number.isFinite(arcAngle) ? Math.abs(arcAngle) : NaN;
-                const sweepFlag = Number.isFinite(arcSize)
-                    ? (Math.abs(clockwiseSweep - arcSize) <= Math.abs(counterclockwiseSweep - arcSize) ? 1 : 0)
-                    : (clockwiseSweep <= 180 ? 1 : 0);
-                const largeArcFlag = Number.isFinite(arcSize) && arcSize >= 180 ? 1 : 0;
-                const centerPath = arcPath(p1, p2, radius, largeArcFlag, sweepFlag);
-                const halfGauge = gaugeUnits / 2;
-                const p1Angle = Math.atan2(p1.y - center.y, p1.x - center.x);
-                const p2Angle = Math.atan2(p2.y - center.y, p2.x - center.x);
-                const railPaths = gaugeUnits > 0 ? [1, -1].map(side => {
-                    const railRadius = radius + side * halfGauge;
-                    const start = {
-                        x: center.x + Math.cos(p1Angle) * railRadius,
-                        y: center.y + Math.sin(p1Angle) * railRadius
-                    };
-                    const end = {
-                        x: center.x + Math.cos(p2Angle) * railRadius,
-                        y: center.y + Math.sin(p2Angle) * railRadius
-                    };
-                    return arcPath(start, end, railRadius, largeArcFlag, sweepFlag);
-                }) : [];
-                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
-            } else if (type === 'bezier') {
-                let centerPath;
-                let approximation = Array.isArray(value.approximation)
-                    ? value.approximation.map(toCanvasPoint)
-                    : [];
-                if (!Array.isArray(value.cp1) || !Array.isArray(value.cp2) ||
-                    !Array.isArray(value.cp3) || !Array.isArray(value.cp4)) {
-                    if (Array.isArray(value.approximation) && value.approximation.length > 1) {
-                        centerPath = pathFromPoints(approximation);
-                    }
-                } else {
-                    const cp1 = toCanvasPoint(value.cp1);
-                    const cp2 = toCanvasPoint(value.cp2);
-                    const cp3 = toCanvasPoint(value.cp3);
-                    const cp4 = toCanvasPoint(value.cp4);
-                    centerPath = `M ${cp1.x} ${cp1.y} C ${cp2.x} ${cp2.y} ${cp3.x} ${cp3.y} ${cp4.x} ${cp4.y}`;
-
-                    if (approximation.length < 2) {
-                        approximation = Array.from({ length: 25 }, (_, index) => {
-                            const t = index / 24;
-                            const mt = 1 - t;
-                            return {
-                                x: mt ** 3 * cp1.x + 3 * mt ** 2 * t * cp2.x + 3 * mt * t ** 2 * cp3.x + t ** 3 * cp4.x,
-                                y: mt ** 3 * cp1.y + 3 * mt ** 2 * t * cp2.y + 3 * mt * t ** 2 * cp3.y + t ** 3 * cp4.y
-                            };
-                        });
-                    }
-                }
-                if (!centerPath) return;
-                const railPaths = gaugeUnits > 0 && approximation.length > 1
-                    ? [-gaugeUnits / 2, gaugeUnits / 2].map(distance =>
-                        pathFromPoints(offsetPolyline(approximation, distance)))
-                    : [];
-                appendTrackPaths(ballastChildren, railChildren, centerChildren, centerPath, railPaths, value.width);
             }
         });
-
-        const children = [...ballastChildren, ...railChildren, ...centerChildren];
-        if (children.length === 0) return;
-
-        const group = new fabric.Group(children, {
-            originX: 'center',
-            originY: 'center',
-            angle: 0,
-            hasControls: true,
-            hasBorders: true,
-            perPixelTargetFind: true
-        });
-
-        const nodes = (part['endpoint-ids'] || []).map(endpointId => {
-            const endpoint = endpointsById.get(endpointId);
-            if (!endpoint?.coord) return null;
-            const point = toCanvasPoint(endpoint.coord);
-            return {
-                id: endpointId,
-                jointGroup: 'rail-end',
-                relX: point.x - group.left,
-                relY: point.y - group.top,
-                facingAngle: normalizeAngle(270 - Number(endpoint.direction || 0))
-            };
-        }).filter(Boolean);
-
-        const partId = String(part.attributes?.guid || `OMRIF-${part.attributes?.id || railCount}`);
-        const instanceId = `omrif-${partId}`;
-        group.customData = {
-            instanceId,
-            partId: `OMRIF:${partId}`,
-            isRail: true,
-            geoCenterX: 0,
-            geoCenterY: 0,
-            nodes,
-            omrifType: part.attributes?.type || 'unknown',
-            omrifAttributes: JSON.parse(JSON.stringify(part.attributes || {}))
-        };
-        group.on('moving', function() {
-            isDraggingRail = true;
-            onGeneralTransform(this);
-        });
-        group.on('rotating', function() {
-            isDraggingRail = true;
-            updateRailTextOrientation(this);
-            onGeneralTransform(this);
-        });
-
-        canvas.add(group);
-        (part['endpoint-ids'] || []).forEach(endpointId => {
-            endpointToPart.set(endpointId, { railId: instanceId, nodeId: endpointId });
-        });
-        railCount++;
     });
 
     (omrifLayout.connections || []).forEach(connection => {
@@ -2131,6 +2114,10 @@ async function importLayoutData(layoutData, isOverwrite = true) {
         console.log(`[${ENGINE_VERSION}] 必要ライブラリの事前読み込み中:`, layoutData.systems);
         const loadTasks = layoutData.systems.map(sysId => loadSystemLibrary(sysId));
         await Promise.all(loadTasks);
+    }
+
+    if (layoutData.userCatalog) {
+        registerUserCatalogParts(layoutData.userCatalog);
     }
 
     if (isOverwrite) {
@@ -2444,7 +2431,8 @@ function updateJointIndicators() {
         const railId = rail.customData.instanceId;
         
         // カタログからではなく customData.nodes を優先的に参照するように変更
-        const nodesSource = rail.customData.nodes || (railCatalog.items[rail.customData.partId] ? railCatalog.items[rail.customData.partId].nodes : null);
+        const catalogItem = getRailCatalogItem(rail.customData.partId);
+        const nodesSource = rail.customData.nodes || catalogItem?.nodes || null;
         if (!nodesSource) return;
 
         const absoluteNodes = getAbsoluteNodePos(rail);

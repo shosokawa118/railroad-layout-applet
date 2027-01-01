@@ -175,7 +175,7 @@ function executeAction(action, isUndo) {
             }
             railObj.setCoords();
 
-            const catalogItem = railCatalog.items[railObj.customData.partId];
+            const catalogItem = getRailCatalogItem(railObj.customData.partId);
             if (!catalogItem) {
                 throw new TypeError(`executeAction [RESIZE]: partId "${railObj.customData.partId}" がカタログに見つかりません。`);
             }
@@ -840,6 +840,11 @@ async function copySelectedRails() {
         version: fullData.version,
         systems: fullData.systems,
         rails: filteredRails,
+        userCatalog: Object.fromEntries(
+            [...new Set(filteredRails.map(rail => rail.partId))]
+                .filter(partId => fullData.userCatalog?.[partId])
+                .map(partId => [partId, fullData.userCatalog[partId]])
+        ),
         joints: filteredJoints
     };
 
@@ -938,6 +943,7 @@ async function pasteRails() {
     const importPayload = {
         version: clipboardData.version,
         systems: clipboardData.systems,
+        userCatalog: clipboardData.userCatalog,
         rails: preparedRails,
         joints: clipboardData.joints
     };
