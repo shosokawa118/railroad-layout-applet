@@ -1446,6 +1446,18 @@ function addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0x, p0y, p1x, p1y, p2
     if (angle > 90 || angle < -90) angle += 180;
     if (angle > 180) angle -= 360;
 
+    if (bridgeGroup.group) {
+        let parentAngle = 0;
+        let parent = bridgeGroup.group;
+        while (parent) {
+            parentAngle += parent.angle || 0;
+            parent = parent.group;
+        }
+        angle -= parentAngle;
+        angle = (angle % 360 + 360) % 360;
+        if (angle > 180) angle -= 360;
+    }
+
     const label = new fabric.Text(text, {
         left: x - centerX,
         top: y - centerY,
@@ -1657,7 +1669,13 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
         const localPoint = fabric.util.transformPoint({ x: bridgeCenterX, y: bridgeCenterY }, invMatrix);
         targetLeft = localPoint.x;
         targetTop = localPoint.y;
-        targetAngle = -bridgeGroup.group.angle;
+        let parentAngle = 0;
+        let parent = bridgeGroup.group;
+        while (parent) {
+            parentAngle += parent.angle || 0;
+            parent = parent.group;
+        }
+        targetAngle = -parentAngle;
     }
 
     // 6. 原点基準を中心 ('center') に指定し、中心座標 (left/top) と角度を同期
@@ -1666,7 +1684,9 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
         originY: 'center',
         left: targetLeft,
         top: targetTop,
-        angle: targetAngle
+        angle: targetAngle,
+        scaleX: 1,
+        scaleY: 1
     });
 
     // 7. コントロールハンドルの描画座標を最新の状態に確定
