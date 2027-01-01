@@ -515,13 +515,30 @@ function selectConnectedRails() {
 
     // 隣接リスト（グラフ）の構築
     const adjacencyList = new Map();
-    globalJoints.forEach(joint => {
-        const a = joint.railA;
-        const b = joint.railB;
+    const connectIds = (a, b) => {
         if (!adjacencyList.has(a)) adjacencyList.set(a, []);
         if (!adjacencyList.has(b)) adjacencyList.set(b, []);
         adjacencyList.get(a).push(b);
         adjacencyList.get(b).push(a);
+    };
+    globalJoints.forEach(joint => {
+        connectIds(joint.railA, joint.railB);
+    });
+
+    // ロック中はブリッジを通じて両端が一体で移動するため、連結探索上も両端を接続する
+    canvas.getObjects().forEach(obj => {
+        if (!obj || !obj.customData ||
+            obj.customData.railType !== 'flexible_bridge' ||
+            obj.customData.partOptions?.isLocked !== true) return;
+
+        const parts = canvas.getObjects().filter(part =>
+            part && part.customData && part.customData.flexibleId === obj.customData.flexibleId
+        );
+        const start = parts.find(part => part.customData.railType === 'flexible_start');
+        const end = parts.find(part => part.customData.railType === 'flexible_end');
+        if (start && end) {
+            connectIds(start.customData.instanceId, end.customData.instanceId);
+        }
     });
 
     // 幅優先探索 (BFS) で接続されているすべてのレールIDを収集
@@ -545,6 +562,23 @@ function selectConnectedRails() {
     const connectedObjects = Array.from(visited)
         .map(id => findRailByInstanceId(id))
         .filter(obj => obj !== null && obj !== undefined);
+    canvas.getObjects().forEach(obj => {
+        if (!obj || !obj.customData ||
+            obj.customData.railType !== 'flexible_bridge' ||
+            obj.customData.partOptions?.isLocked !== true) return;
+
+        const parts = canvas.getObjects().filter(part =>
+            part && part.customData && part.customData.flexibleId === obj.customData.flexibleId
+        );
+        const start = parts.find(part => part.customData.railType === 'flexible_start');
+        const end = parts.find(part => part.customData.railType === 'flexible_end');
+        if (start && end &&
+            visited.has(start.customData.instanceId) &&
+            visited.has(end.customData.instanceId) &&
+            !connectedObjects.includes(obj)) {
+            connectedObjects.push(obj);
+        }
+    });
 
     if (connectedObjects.length === 0) return;
 

@@ -94,8 +94,12 @@ function applyClusterSnapLogic(movedRail) {
             if (mRail.customData.partOptions?.isLocked === true) {
                 lockedFlexibleIds.add(flexId);
 
-                // --- スナップ探索前に、ロック中の仮想レールをブリッジ位置へ同期 ---
-                syncFlexiblePartsToBridge(bridge);
+                const entireSetSelected = movedRail.type === 'activeSelection' &&
+                    [bridge, start, end].every(part => rawMovedRails.includes(part));
+                if (!entireSetSelected) {
+                    // --- スナップ探索前に、ロック中の仮想レールをブリッジ位置へ同期 ---
+                    syncFlexiblePartsToBridge(bridge);
+                }
             }
 
             // ブリッジ自体にノードはないため、両端をスナップ対象にする
@@ -148,7 +152,31 @@ function applyClusterSnapLogic(movedRail) {
                                        (mRail.customData.railType === 'flexible_start' || mRail.customData.railType === 'flexible_end') &&
                                        mRail.customData.flexibleId;
 
-        if (isFlexibleRailEndpoint) {
+        if (movedRail.type === 'activeSelection') {
+            // --- フレキシブル構成部品を含む複数選択はグループ全体を吸着 ---
+            const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];
+            const mEffDef = getEffectiveNodeDef(mRail, mCatalogNode);
+
+            const currentRailAbsAngle = (movedRail.angle + mRail.angle + mEffDef.facingAngle) % 360;
+            let deltaAngle = (bestSnap.oNode.angle - currentRailAbsAngle + 180) % 360;
+            if (deltaAngle > 180) deltaAngle -= 360;
+            if (deltaAngle < -180) deltaAngle += 360;
+
+            movedRail.set('angle', movedRail.angle + deltaAngle);
+            movedRail.setCoords();
+
+            const rotatedNodes = getAbsoluteNodePos(mRail);
+            const rotatedMNode = rotatedNodes.find(n => n.nodeId === bestSnap.mNode.nodeId);
+            if (!rotatedMNode) {
+                throw new Error(`[applyClusterSnapLogic] Failed to find rotated node for nodeId: ${bestSnap.mNode.nodeId}`);
+            }
+
+            movedRail.set({
+                left: movedRail.left + (bestSnap.oNode.x - rotatedMNode.x),
+                top: movedRail.top + (bestSnap.oNode.y - rotatedMNode.y)
+            });
+            movedRail.setCoords();
+        } else if (isFlexibleRailEndpoint) {
             // --- フレキシブルレールを剛体として吸着 ---
             const flexId = mRail.customData.flexibleId;
             const bridge = allObjects.find(o => o.customData && o.customData.flexibleId === flexId && o.customData.railType === 'flexible_bridge');
@@ -197,30 +225,6 @@ function applyClusterSnapLogic(movedRail) {
             // 最終的な全体同期を実行
             syncFlexiblePartsToBridge(bridge);
 
-        } else if (movedRail.type === 'activeSelection') {
-            // --- 通常の activeSelection 吸着処理 ---
-            const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];
-            const mEffDef = getEffectiveNodeDef(mRail, mCatalogNode);
-            
-            let targetRailAngle = (bestSnap.oNode.angle - mEffDef.facingAngle + 180) % 360;
-            if (targetRailAngle < 0) targetRailAngle += 360;
-
-            const currentRailAbsAngle = (movedRail.angle + mRail.angle + mEffDef.facingAngle) % 360;
-            let deltaAngle = (bestSnap.oNode.angle - currentRailAbsAngle + 180) % 360;
-            if (deltaAngle > 180) deltaAngle -= 360;
-            if (deltaAngle < -180) deltaAngle += 360;
-
-            movedRail.set('angle', movedRail.angle + deltaAngle);
-            movedRail.setCoords();
-
-            const rotatedNodes = getAbsoluteNodePos(mRail);
-            const rotatedMNode = rotatedNodes.find(n => n.nodeId === bestSnap.mNode.nodeId);
-            
-            movedRail.set({
-                left: movedRail.left + (bestSnap.oNode.x - rotatedMNode.x),
-                top: movedRail.top + (bestSnap.oNode.y - rotatedMNode.y)
-            });
-            movedRail.setCoords();
         } else {
             // --- 通常の単体レール吸着処理 ---
             const mCatalogNode = railCatalog.items[mRail.customData.partId].nodes[bestSnap.mNode.nodeId];

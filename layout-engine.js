@@ -433,10 +433,16 @@ function registerGlobalCanvasEvents() {
 
     canvas.on('mouse:up', () => {
         const activeObj = canvas.getActiveObject();
+        const activeRails = activeObj
+            ? (activeObj.type === 'activeSelection' ? activeObj.getObjects() : [activeObj])
+            : [];
+        const isResizing = activeRails.some(rail => rail && rail._resizeBefore);
 
-        if (isDraggingRail) {
+        if (isDraggingRail && !isResizing) {
             isDraggingRail = false;
             applyClusterSnapLogic(activeObj);
+        } else {
+            isDraggingRail = false;
         }
 
         // --- スナップ完了後・差分記録前に文字の向きを自動調整 ---
@@ -2145,7 +2151,17 @@ function onGeneralTransform(target) {
         });
 
         targetFlexibleIds.forEach(flexibleId => {
-            updateFlexibleBridgeById(flexibleId);
+            const flexibleParts = canvas.getObjects().filter(obj =>
+                obj && obj.customData && obj.customData.flexibleId === flexibleId
+            );
+            const bridge = flexibleParts.find(obj => obj.customData.railType === 'flexible_bridge');
+            const isLocked = bridge && bridge.customData.partOptions?.isLocked === true;
+            const entireSetSelected = flexibleParts.length === 3 &&
+                                      flexibleParts.every(part => target.getObjects().includes(part));
+
+            if (!isLocked || !entireSetSelected) {
+                updateFlexibleBridgeById(flexibleId);
+            }
         });
     } 
     // 操作対象が単体のフレキシブルレール構成パーツである場合、端部移動・回転に合わせてブリッジベジェ曲線を再計算
