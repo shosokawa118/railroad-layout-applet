@@ -73,14 +73,11 @@ function applyClusterSnapLogic(movedRail) {
     const movedRails = [];
     const lockedFlexibleIds = new Set();
 
-    // ロック中のブリッジが含まれている場合、スナップ判定用として start / end に展開する
+    // ブリッジが含まれる場合、スナップ判定用として start / end に展開する
     rawMovedRails.forEach(mRail => {
         if (!mRail || !mRail.customData) return;
 
-        const isLockedBridge = mRail.customData.railType === 'flexible_bridge' && 
-                               mRail.customData.partOptions?.isLocked === true;
-
-        if (isLockedBridge) {
+        if (mRail.customData.railType === 'flexible_bridge') {
             const flexId = mRail.customData.flexibleId;
             if (!flexId) {
                 throw new Error("[applyClusterSnapLogic] flexible_bridge lacks flexibleId.");
@@ -91,15 +88,17 @@ function applyClusterSnapLogic(movedRail) {
             const end = allObjects.find(o => o.customData && o.customData.flexibleId === flexId && o.customData.railType === 'flexible_end');
 
             if (!bridge || !start || !end) {
-                throw new Error(`[applyClusterSnapLogic] Complete 3-piece set not found for locked flexibleId: ${flexId}`);
+                throw new Error(`[applyClusterSnapLogic] Complete 3-piece set not found for flexibleId: ${flexId}`);
             }
 
-            lockedFlexibleIds.add(flexId);
+            if (mRail.customData.partOptions?.isLocked === true) {
+                lockedFlexibleIds.add(flexId);
 
-            // --- スナップ探索の前に、変形ロック中の仮想レールを確実に最新位置に同期させる ---
-            syncLockedFlexibleParts(bridge);
+                // --- スナップ探索前に、ロック中の仮想レールをブリッジ位置へ同期 ---
+                syncFlexiblePartsToBridge(bridge);
+            }
 
-            // スナップ計算のMovedRailsに両端の仮想レールを追加（bridge自体はノードを持たないため除外）
+            // ブリッジ自体にノードはないため、両端をスナップ対象にする
             movedRails.push(start, end);
         } else if (mRail.customData.isRail === true) {
             movedRails.push(mRail);
@@ -145,13 +144,12 @@ function applyClusterSnapLogic(movedRail) {
 // 2. 1箇所目の吸着（位置合わせ・回転）を実行
     if (bestSnap) {
         const mRail = bestSnap.movedRail;
-        const isLockedFlexibleRail = mRail.customData && 
-                                     (mRail.customData.railType === 'flexible_start' || mRail.customData.railType === 'flexible_end') &&
-                                     mRail.customData.flexibleId &&
-                                     mRail.customData.partOptions?.isLocked === true;
+        const isFlexibleRailEndpoint = mRail.customData &&
+                                       (mRail.customData.railType === 'flexible_start' || mRail.customData.railType === 'flexible_end') &&
+                                       mRail.customData.flexibleId;
 
-        if (isLockedFlexibleRail) {
-            // --- 変形ロック中のフレキシブルレールの吸着処理 ---
+        if (isFlexibleRailEndpoint) {
+            // --- フレキシブルレールを剛体として吸着 ---
             const flexId = mRail.customData.flexibleId;
             const bridge = allObjects.find(o => o.customData && o.customData.flexibleId === flexId && o.customData.railType === 'flexible_bridge');
             const start = allObjects.find(o => o.customData && o.customData.flexibleId === flexId && o.customData.railType === 'flexible_start');
@@ -178,7 +176,7 @@ function applyClusterSnapLogic(movedRail) {
             bridge.setCoords();
 
             // 回転後の仮想レールのノード位置を再計算し、相手ノードとの位置のズレ（デルタ）を算出
-            syncLockedFlexibleParts(bridge);
+            syncFlexiblePartsToBridge(bridge);
             
             const rotatedNodes = getAbsoluteNodePos(mRail);
             const rotatedMNode = rotatedNodes.find(n => n.nodeId === bestSnap.mNode.nodeId);
@@ -197,7 +195,7 @@ function applyClusterSnapLogic(movedRail) {
             bridge.setCoords();
 
             // 最終的な全体同期を実行
-            syncLockedFlexibleParts(bridge);
+            syncFlexiblePartsToBridge(bridge);
 
         } else if (movedRail.type === 'activeSelection') {
             // --- 通常の activeSelection 吸着処理 ---
@@ -294,23 +292,21 @@ function updateFlexibleBridgesForRails(rails) {
 }
 
 // 変形ロック中のブリッジの初期状態を保持するマップ
-const lockedBridgeStartStates = new Map();
+const flexibleBridgeStartStates = new Map();
 
 /**
- * 変形ロック中の flexible_bridge の移動開始時状態を記録（mouse:down時）
+ * flexible_bridge の移動開始時状態を記録（mouse:down時）
  * @param {fabric.Object} target 選択されたターゲット（activeSelection含む）
  * @returns {void}
  */
-function captureLockedBridgeDragStart(target) {
+function captureFlexibleBridgeDragStart(target) {
     if (!target) return;
     const items = (target.type === 'activeSelection') ? target.getObjects() : [target];
 
-    // 変形ロック中の flexible_bridge のみを厳密に抽出
+    // flexible_bridge のみを抽出
     const targetBridges = items.filter(r => {
         return r && r.customData && 
-               r.customData.railType === 'flexible_bridge' && 
-               r.customData.partOptions && 
-               r.customData.partOptions.isLocked === true;
+               r.customData.railType === 'flexible_bridge';
     });
 
     if (targetBridges.length === 0) return;
@@ -319,12 +315,12 @@ function captureLockedBridgeDragStart(target) {
     targetBridges.forEach(bridge => {
         const flexibleId = bridge.customData.flexibleId;
         if (!flexibleId) {
-            throw new Error("[captureLockedBridgeDragStart] flexible_bridge lacks flexibleId.");
+            throw new Error("[captureFlexibleBridgeDragStart] flexible_bridge lacks flexibleId.");
         }
 
         const canvas = bridge.canvas;
         if (!canvas) {
-            throw new TypeError("[captureLockedBridgeDragStart] Canvas reference missing on bridge.");
+            throw new TypeError("[captureFlexibleBridgeDragStart] Canvas reference missing on bridge.");
         }
 
         const allObjects = canvas.getObjects();
@@ -332,17 +328,17 @@ function captureLockedBridgeDragStart(target) {
         const endRail = allObjects.find(o => o.customData && o.customData.flexibleId === flexibleId && o.customData.railType === 'flexible_end');
 
         if (!startRail) {
-            throw new Error(`[captureLockedBridgeDragStart] Corresponding flexible_start rail not found for flexibleId: ${flexibleId}`);
+            throw new Error(`[captureFlexibleBridgeDragStart] Corresponding flexible_start rail not found for flexibleId: ${flexibleId}`);
         }
         if (!endRail) {
-            throw new Error(`[captureLockedBridgeDragStart] Corresponding flexible_end rail not found for flexibleId: ${flexibleId}`);
+            throw new Error(`[captureFlexibleBridgeDragStart] Corresponding flexible_end rail not found for flexibleId: ${flexibleId}`);
         }
 
         const bridgeOpt = fabric.util.qrDecompose(bridge.calcTransformMatrix());
         const startOpt = fabric.util.qrDecompose(startRail.calcTransformMatrix());
         const endOpt = fabric.util.qrDecompose(endRail.calcTransformMatrix());
 
-        lockedBridgeStartStates.set(flexibleId, {
+        flexibleBridgeStartStates.set(flexibleId, {
             bridge: { x: bridgeOpt.translateX, y: bridgeOpt.translateY, angle: bridgeOpt.angle },
             start: { x: startOpt.translateX, y: startOpt.translateY, angle: startOpt.angle },
             end: { x: endOpt.translateX, y: endOpt.translateY, angle: endOpt.angle }
@@ -351,26 +347,26 @@ function captureLockedBridgeDragStart(target) {
 }
 
 /**
- * 変形ロック時、中央の曲線部 (bridge) の位置・回転の変化（差分・公転）に合わせて、
+ * 中央の曲線部 (bridge) の位置・回転の変化（差分・公転）に合わせて、
  * 非表示の両端仮想レール (start, end) を形を崩さずに剛体として同期・追従させる
  * @param {fabric.Object} bridgePath 中央曲線オブジェクト
  * @returns {void}
  */
-function syncLockedFlexibleParts(bridgePath) {
+function syncFlexiblePartsToBridge(bridgePath) {
     if (!bridgePath || !bridgePath.canvas) {
-        throw new TypeError("[syncLockedFlexibleParts] Invalid bridgePath or canvas is missing.");
+        throw new TypeError("[syncFlexiblePartsToBridge] Invalid bridgePath or canvas is missing.");
     }
 
     const customData = bridgePath.customData;
     if (!customData || !customData.flexibleId) {
-        throw new Error("[syncLockedFlexibleParts] bridgePath lacks customData.flexibleId.");
+        throw new Error("[syncFlexiblePartsToBridge] bridgePath lacks customData.flexibleId.");
     }
 
     const flexibleId = customData.flexibleId;
-    const startState = lockedBridgeStartStates.get(flexibleId);
+    const startState = flexibleBridgeStartStates.get(flexibleId);
 
     if (!startState) {
-        throw new Error(`[syncLockedFlexibleParts] No drag start state recorded for flexibleId: ${flexibleId}`);
+        throw new Error(`[syncFlexiblePartsToBridge] No drag start state recorded for flexibleId: ${flexibleId}`);
     }
 
     const canvas = bridgePath.canvas;
@@ -380,10 +376,10 @@ function syncLockedFlexibleParts(bridgePath) {
     const endRail = allObjects.find(o => o.customData && o.customData.flexibleId === flexibleId && o.customData.railType === 'flexible_end');
 
     if (!startRail) {
-        throw new Error(`[syncLockedFlexibleParts] Corresponding flexible_start rail not found for flexibleId: ${flexibleId}`);
+        throw new Error(`[syncFlexiblePartsToBridge] Corresponding flexible_start rail not found for flexibleId: ${flexibleId}`);
     }
     if (!endRail) {
-        throw new Error(`[syncLockedFlexibleParts] Corresponding flexible_end rail not found for flexibleId: ${flexibleId}`);
+        throw new Error(`[syncFlexiblePartsToBridge] Corresponding flexible_end rail not found for flexibleId: ${flexibleId}`);
     }
 
     // 現在の bridge のワールド変換マトリックスを取得

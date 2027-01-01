@@ -201,7 +201,7 @@ function configureControls(fabricObj) {
  */
 function findTargetNodeForAutoConnect(parentRail) {
     if (!parentRail || !parentRail.customData) return null;
-    const catalog = railCatalog.items[parentRail.customData.partId];
+    const catalog = getEffectiveCatalogItem(parentRail);
     if (!catalog || !catalog.nodes || catalog.nodes.length === 0) return null;
 
     const railId = parentRail.customData.instanceId;
@@ -218,6 +218,57 @@ function findTargetNodeForAutoConnect(parentRail) {
     }
 
     return null;
+}
+
+function getAutoConnectParentRails(activeObject) {
+    if (!activeObject) return [];
+
+    const selectedObjects = activeObject.type === 'activeSelection'
+        ? activeObject.getObjects()
+        : [activeObject];
+    const parentRails = [];
+    const seenIds = new Set();
+
+    selectedObjects.forEach(obj => {
+        if (!obj || !obj.customData) return;
+
+        if (obj.customData.isRail && obj.customData.instanceId) {
+            if (!seenIds.has(obj.customData.instanceId)) {
+                parentRails.push(obj);
+                seenIds.add(obj.customData.instanceId);
+            }
+            return;
+        }
+
+        if (obj.customData.railType !== 'flexible_bridge' || !obj.customData.flexibleId) return;
+
+        const flexibleId = obj.customData.flexibleId;
+        const flexibleParts = (obj.canvas || activeObject.canvas)?.getObjects() || [];
+        flexibleParts
+            .filter(part =>
+                part && part.customData &&
+                part.customData.flexibleId === flexibleId &&
+                (part.customData.railType === 'flexible_start' || part.customData.railType === 'flexible_end') &&
+                part.customData.instanceId
+            )
+            .forEach(part => {
+                if (!seenIds.has(part.customData.instanceId)) {
+                    parentRails.push(part);
+                    seenIds.add(part.customData.instanceId);
+                }
+            });
+    });
+
+    parentRails.sort((a, b) => {
+        if (a.customData.flexibleId &&
+            a.customData.flexibleId === b.customData.flexibleId &&
+            a.customData.railType !== b.customData.railType) {
+            return a.customData.railType === 'flexible_end' ? -1 : 1;
+        }
+        return 0;
+    });
+
+    return parentRails;
 }
 
 /**
@@ -314,7 +365,7 @@ function registerGlobalCanvasEvents() {
     canvas.on('mouse:down', (options) => {
         if (options && options.target) {
             captureDragStart(options.target);
-            captureLockedBridgeDragStart(options.target);
+            captureFlexibleBridgeDragStart(options.target);
         }
     });
 
@@ -400,7 +451,7 @@ function registerGlobalCanvasEvents() {
         }
     });
 
-    // 選択イベント発生時の制御（単一のstart/end選択時は変形を許可し、範囲選択やbridge選択時のみ3点セットへ拡張します）
+    // 選択イベント発生時の制御（範囲選択にフレキシブルレールが含まれる場合は3点セットへ拡張します）
     const handleSelection = () => {
         const activeObject = canvas.getActiveObject();
         if (!activeObject) return;
@@ -418,12 +469,6 @@ function registerGlobalCanvasEvents() {
                 if (hasFlexible) {
                     expandFlexibleRailSelection(activeObject, canvas);
                 }
-            } else if (customData && customData.flexibleId) {
-                // ブリッジ本体（flexible_bridge）が単一選択された場合のみ3点セット選択へ拡張
-                if (customData.railType === 'flexible_bridge') {
-                    expandFlexibleRailSelection(activeObject, canvas);
-                }
-                // flexible_start / flexible_end の単一選択時は拡張を行わない
             }
         }
 
@@ -854,8 +899,7 @@ function addRailToCanvas(partId, options = {}) {
     // オートコネクト処理
     if (!options.skipAutoConnect) {
         const activeObj = canvas.getActiveObject();
-        const parentRail = (activeObj && activeObj.customData && activeObj.customData.isRail) ? activeObj : null;
-        const targetNodeId = parentRail ? findTargetNodeForAutoConnect(parentRail) : null;
+        const parentRails = getAutoConnectParentRails(activeObj);
 
         // 移動・回転前の startRail (mainRail) の位置と角度を保持
         const prevStartX = mainRail.left;
@@ -863,14 +907,21 @@ function addRailToCanvas(partId, options = {}) {
         const prevStartAngle = mainRail.angle;
 
         let autoConnected = false;
-        if (parentRail && targetNodeId !== null) {
-            autoConnected = alignRailToParentNode(mainRail, parentRail, targetNodeId);
+        let parentRail = null;
+        for (const candidateRail of parentRails) {
+            const targetNodeId = findTargetNodeForAutoConnect(candidateRail);
+            if (targetNodeId !== null && alignRailToParentNode(mainRail, candidateRail, targetNodeId)) {
+                parentRail = candidateRail;
+                autoConnected = true;
+                break;
+            }
         }
 
         // 配置フォールバック (接続されなかった場合)
         if (!autoConnected) {
-            if (parentRail) {
-                mainRail.set({ left: parentRail.left + 30, top: parentRail.top + 30, angle: parentRail.angle });
+            if (parentRails.length > 0) {
+                const fallbackRail = parentRail || parentRails[0];
+                mainRail.set({ left: fallbackRail.left + 30, top: fallbackRail.top + 30, angle: fallbackRail.angle });
             } else if (lastCanvasClickPos) {
                 mainRail.set({ left: lastCanvasClickPos.x, top: lastCanvasClickPos.y, angle: 0 });
             } else {
@@ -2099,7 +2150,13 @@ function onGeneralTransform(target) {
     } 
     // 操作対象が単体のフレキシブルレール構成パーツである場合、端部移動・回転に合わせてブリッジベジェ曲線を再計算
     else if (target.customData && target.customData.flexibleId) {
-        updateFlexibleBridgeById(target.customData.flexibleId);
+        const isUnlockedBridge = target.customData.railType === 'flexible_bridge' &&
+                                 target.customData.partOptions?.isLocked !== true;
+        if (isUnlockedBridge) {
+            syncFlexiblePartsToBridge(target);
+        } else {
+            updateFlexibleBridgeById(target.customData.flexibleId);
+        }
     }
 
     updateJointIndicators();
@@ -2131,7 +2188,7 @@ function updateFlexibleBridgeById(flexibleId) {
 
     if (isLocked) {
         // ロック中は形状再構築ではなく、bridge の動きに沿って両端の仮想レールをリアルタイム同期する
-        syncLockedFlexibleParts(bridge);
+        syncFlexiblePartsToBridge(bridge);
     }
     else {
         // ロック解除中の通常時は従来通りベジェ曲線を再構築

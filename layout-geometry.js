@@ -580,13 +580,11 @@ function getMovedRailIds(target) {
     items.forEach(item => {
         if (!item || !item.customData) return;
 
-        const isLockedBridge = item.customData.railType === 'flexible_bridge' &&
-                               item.customData.partOptions?.isLocked === true;
-        if (isLockedBridge) {
+        if (item.customData.railType === 'flexible_bridge') {
             const flexibleId = item.customData.flexibleId;
             const canvas = item.canvas || target.canvas;
             if (!flexibleId || !canvas) {
-                throw new Error("[getMovedRailIds] Locked flexible bridge is missing its flexibleId or canvas.");
+                throw new Error("[getMovedRailIds] Flexible bridge is missing its flexibleId or canvas.");
             }
 
             const flexibleParts = canvas.getObjects().filter(o =>
@@ -595,7 +593,7 @@ function getMovedRailIds(target) {
             const start = flexibleParts.find(o => o.customData.railType === 'flexible_start');
             const end = flexibleParts.find(o => o.customData.railType === 'flexible_end');
             if (!start || !end || !start.customData.instanceId || !end.customData.instanceId) {
-                throw new Error(`[getMovedRailIds] Expected both endpoints for locked flexibleId: ${flexibleId}`);
+                throw new Error(`[getMovedRailIds] Expected both endpoints for flexibleId: ${flexibleId}`);
             }
             movedIds.add(start.customData.instanceId);
             movedIds.add(end.customData.instanceId);
