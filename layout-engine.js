@@ -1928,18 +1928,61 @@ function createOmrifCatalogItem(part, endpointsById, unitToMm, systemId) {
     });
     if (shapes.length === 0) return null;
 
-    const nodes = (part['endpoint-ids'] || []).map(endpointId => {
+    const endpointIds = part['endpoint-ids'] || [];
+    const nodes = endpointIds.map((endpointId, index) => {
         const endpoint = endpointsById.get(endpointId);
         if (!endpoint?.coord) return null;
         const point = toLocalPoint(endpoint.coord);
         return {
-            id: endpointId,
+            id: index,
             jointType: 'rail-end',
             relX: point.x,
             relY: point.y,
             facingAngle: normalizeAngle(270 - Number(endpoint.direction || 0))
         };
     }).filter(Boolean);
+
+    const firstEndpoint = endpointsById.get(endpointIds[0]);
+    const secondEndpoint = endpointsById.get(endpointIds[1]);
+    const anchorPoint = firstEndpoint?.coord
+        ? toMmPoint(firstEndpoint.coord)
+        : origin;
+    const instanceAngle = secondEndpoint?.coord && firstEndpoint?.coord
+        ? Math.atan2(
+            Number(secondEndpoint.coord[1]) - Number(firstEndpoint.coord[1]),
+            Number(secondEndpoint.coord[0]) - Number(firstEndpoint.coord[0])
+        ) * 180 / Math.PI
+        : 0;
+    const canonicalizePoint = point => {
+        const worldX = point.x + origin.x - anchorPoint.x;
+        const worldY = point.y + origin.y - anchorPoint.y;
+        const angle = -instanceAngle * Math.PI / 180;
+        return {
+            x: worldX * Math.cos(angle) - worldY * Math.sin(angle),
+            y: worldX * Math.sin(angle) + worldY * Math.cos(angle)
+        };
+    };
+    shapes.forEach(shape => {
+        if (shape.type === 'line') {
+            const offset = canonicalizePoint({ x: shape.offsetX || 0, y: shape.offsetY || 0 });
+            shape.offsetX = offset.x;
+            shape.offsetY = offset.y;
+            shape.angle -= instanceAngle;
+        } else if (shape.type === 'arc') {
+            const center = canonicalizePoint({ x: shape.centerX || 0, y: shape.centerY || 0 });
+            shape.centerX = center.x;
+            shape.centerY = center.y;
+            shape.startAngle -= instanceAngle;
+        } else if (shape.type === 'polyline') {
+            shape.points = shape.points.map(canonicalizePoint);
+        }
+    });
+    nodes.forEach(node => {
+        const point = canonicalizePoint({ x: node.relX, y: node.relY });
+        node.relX = point.x;
+        node.relY = point.y;
+        node.facingAngle = normalizeAngle(node.facingAngle - instanceAngle);
+    });
 
     const type = part.attributes?.type || 'unknown';
     const lowerType = String(type).toLowerCase();
@@ -1957,19 +2000,225 @@ function createOmrifCatalogItem(part, endpointsById, unitToMm, systemId) {
         });
     }
 
+    let flexibleGeometry = null;
+    let flexibleProperties = null;
+    let endpointNodeIds = Object.fromEntries(endpointIds.map((endpointId, index) => [endpointId, index]));
+    const isFlexType = String(part.attributes?.type || '').toLowerCase();
+    const bezierDrawing = drawing.beziers || [];
+    if (isFlexType === 'flex' &&
+        bezierDrawing.length === 1 &&
+        !(drawing.lines || []).length &&
+        !(drawing.arcs || []).length &&
+        (part['endpoint-ids'] || []).length === 2) {
+        const bezier = bezierDrawing[0];
+        const controlPoints = ['cp1', 'cp2', 'cp3', 'cp4'].map(key =>
+            Array.isArray(bezier[key]) ? toMmPoint(bezier[key]) : null
+        );
+        if (controlPoints.every(Boolean)) {
+            const [p0, p1, p2, p3] = controlPoints;
+            const startLength = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+            const endLength = Math.hypot(p3.x - p2.x, p3.y - p2.y);
+            const startAngle = Math.atan2(p1.y - p0.y, p1.x - p0.x) * 180 / Math.PI;
+            const endAngle = Math.atan2(p3.y - p2.y, p3.x - p2.x) * 180 / Math.PI;
+            const endpointIds = part['endpoint-ids'];
+            const endpointDistance = (endpointId, point) => {
+                const endpoint = endpointsById.get(endpointId);
+                if (!endpoint?.coord) return Infinity;
+                const endpointPoint = toMmPoint(endpoint.coord);
+                return Math.hypot(endpointPoint.x - point.x, endpointPoint.y - point.y);
+            };
+            const startEndpointId = endpointIds.reduce((bestId, endpointId) =>
+                endpointDistance(endpointId, p0) < endpointDistance(bestId, p0) ? endpointId : bestId
+            , endpointIds[0]);
+            const endEndpointId = endpointIds.find(endpointId => endpointId !== startEndpointId);
+            const isEndpointMatch =
+                endpointDistance(startEndpointId, p0) <= 0.1 &&
+                endpointDistance(endEndpointId, p3) <= 0.1;
+
+            if (startLength > 0.001 && endLength > 0.001 && isEndpointMatch) {
+                let curveLength = 0;
+                let previousPoint = p0;
+                for (let index = 1; index <= 100; index++) {
+                    const t = index / 100;
+                    const mt = 1 - t;
+                    const point = {
+                        x: mt ** 3 * p0.x + 3 * mt ** 2 * t * p1.x +
+                            3 * mt * t ** 2 * p2.x + t ** 3 * p3.x,
+                        y: mt ** 3 * p0.y + 3 * mt ** 2 * t * p1.y +
+                            3 * mt * t ** 2 * p2.y + t ** 3 * p3.y
+                    };
+                    curveLength += Math.hypot(point.x - previousPoint.x, point.y - previousPoint.y);
+                    previousPoint = point;
+                }
+
+                const startEndpoint = endpointsById.get(startEndpointId);
+                const endEndpoint = endpointsById.get(endEndpointId);
+                const startFacingAngle = normalizeAngle(270 - Number(startEndpoint.direction || 0));
+                const endFacingAngle = normalizeAngle(270 - Number(endEndpoint.direction || 0));
+                const defaultLength = startLength + endLength;
+                shapes.splice(0, shapes.length, {
+                    type: 'line',
+                    length: defaultLength,
+                    offsetX: 0,
+                    offsetY: 0
+                });
+                const nodesById = new Map(nodes.map(node => [node.id, node]));
+                const startNode = nodesById.get(endpointIds.indexOf(startEndpointId));
+                const endNode = nodesById.get(endpointIds.indexOf(endEndpointId));
+                if (!startNode || !endNode) return null;
+                startNode.id = 0;
+                startNode.relX = 0;
+                startNode.relY = 0;
+                startNode.facingAngle = normalizeAngle(startFacingAngle - startAngle);
+                endNode.id = 1;
+                endNode.relX = 0;
+                endNode.relY = 0;
+                endNode.facingAngle = normalizeAngle(endFacingAngle - endAngle);
+                nodes.splice(0, nodes.length, startNode, endNode);
+                endpointNodeIds = {
+                    [startEndpointId]: 0,
+                    [endEndpointId]: 1
+                };
+
+                flexibleGeometry = {
+                    startEndpointId,
+                    endEndpointId,
+                    p0,
+                    p1,
+                    p2,
+                    p3,
+                    startLength,
+                    endLength,
+                    startAngle,
+                    endAngle
+                };
+                Object.assign(shapes[0], {
+                    gauge: Number.isFinite(activeSystem?.gauge) ? activeSystem.gauge : 0
+                });
+                if (activeSystem) {
+                    Object.assign(shapes[0], { ballastWidth: activeSystem.ballastWidth });
+                }
+                flexibleProperties = {
+                    dynamicType: 'flexible',
+                    defaultLength,
+                    maxLength: curveLength
+                };
+            }
+        }
+    }
+
     return {
-        origin,
+        origin: anchorPoint,
+        instanceAngle,
+        flexibleGeometry,
+        endpointNodeIds,
         item: {
             systemId: activeSystem ? systemId : null,
             category,
+            omrifCatalog: true,
             name: `${type} ${part.attributes?.id || part.attributes?.guid || ''}`.trim(),
             description: 'Imported from AnyRail OMRIF',
             strokeLineCap: 'butt',
             ballastWidth: Number.isFinite(activeSystem?.ballastWidth) ? activeSystem.ballastWidth : 0,
             nodes,
-            shapes
+            shapes,
+            ...(flexibleProperties || {})
         }
     };
+}
+
+const OMRIF_CATALOG_POSITION_TOLERANCE_MM = 0.15;
+const OMRIF_CATALOG_ANGLE_TOLERANCE_DEGREES = 0.05;
+
+function areOmrifGeometryValuesEquivalent(left, right, key = '') {
+    if (typeof left === 'number' && typeof right === 'number') {
+        if (key === 'arcAngle') {
+            return Math.abs(left - right) <= OMRIF_CATALOG_ANGLE_TOLERANCE_DEGREES;
+        }
+        if (key === 'angle') {
+            const difference = Math.abs(left - right) % 180;
+            return Math.min(difference, 180 - difference) <= OMRIF_CATALOG_ANGLE_TOLERANCE_DEGREES;
+        }
+        if (key === 'startAngle' || key === 'facingAngle') {
+            const difference = Math.abs(left - right) % 360;
+            return Math.min(difference, 360 - difference) <= OMRIF_CATALOG_ANGLE_TOLERANCE_DEGREES;
+        }
+        return Math.abs(left - right) <= OMRIF_CATALOG_POSITION_TOLERANCE_MM;
+    }
+    if (left === right) return true;
+    if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+    if (Array.isArray(left) || Array.isArray(right)) {
+        return Array.isArray(left) && Array.isArray(right) &&
+            left.length === right.length &&
+            left.every((value, index) => areOmrifGeometryValuesEquivalent(value, right[index], key));
+    }
+
+    const pointPairs = [
+        ['x', 'y'],
+        ['relX', 'relY'],
+        ['offsetX', 'offsetY'],
+        ['centerX', 'centerY']
+    ];
+    const pairedProperties = new Set();
+    for (const [xKey, yKey] of pointPairs) {
+        if (xKey in left || yKey in left || xKey in right || yKey in right) {
+            if (![xKey, yKey].every(property =>
+                typeof left[property] === 'number' && typeof right[property] === 'number')) {
+                return false;
+            }
+            if (Math.hypot(left[xKey] - right[xKey], left[yKey] - right[yKey]) >
+                OMRIF_CATALOG_POSITION_TOLERANCE_MM) {
+                return false;
+            }
+            pairedProperties.add(xKey);
+            pairedProperties.add(yKey);
+        }
+    }
+
+    const leftKeys = Object.keys(left).sort();
+    const rightKeys = Object.keys(right).sort();
+    return leftKeys.length === rightKeys.length &&
+        leftKeys.every((property, index) =>
+            property === rightKeys[index] &&
+            (pairedProperties.has(property) ||
+                areOmrifGeometryValuesEquivalent(left[property], right[property], property))
+        );
+}
+
+function areOmrifCatalogItemsEquivalent(left, right) {
+    if (!left || !right ||
+        left.systemId !== right.systemId ||
+        left.category !== right.category ||
+        left.dynamicType !== right.dynamicType ||
+        left.shapes?.length !== right.shapes?.length ||
+        left.nodes?.length !== right.nodes?.length ||
+        !areOmrifGeometryValuesEquivalent(left.ballastWidth, right.ballastWidth) ||
+        !areOmrifGeometryValuesEquivalent(left.maxLength, right.maxLength) ||
+        !areOmrifGeometryValuesEquivalent(left.defaultLength, right.defaultLength)) {
+        return false;
+    }
+
+    const leftNodes = [...left.nodes].sort((a, b) => a.id - b.id);
+    const rightNodes = [...right.nodes].sort((a, b) => a.id - b.id);
+    if (!areOmrifGeometryValuesEquivalent(leftNodes, rightNodes)) return false;
+
+    const unmatchedShapes = [...right.shapes];
+    return left.shapes.every(leftShape => {
+        const matchIndex = unmatchedShapes.findIndex(rightShape =>
+            leftShape.type === rightShape.type &&
+            areOmrifGeometryValuesEquivalent(leftShape, rightShape)
+        );
+        if (matchIndex < 0) return false;
+        unmatchedShapes.splice(matchIndex, 1);
+        return true;
+    });
+}
+
+function findEquivalentOmrifCatalogPart(catalogItem) {
+    return Object.entries(railCatalog.userItems).find(([, existingItem]) =>
+        existingItem.omrifCatalog === true &&
+        areOmrifCatalogItemsEquivalent(existingItem, catalogItem)
+    )?.[0] || null;
 }
 
 /**
@@ -2054,28 +2303,88 @@ async function importOmrifLayout(layoutData, isOverwrite = true) {
         if (!part) return;
         const converted = createOmrifCatalogItem(part, endpointsById, unitToMm, currentSystemId);
         if (!converted) return;
-        const { item: catalogItem, origin } = converted;
+        const { item: convertedCatalogItem, origin, instanceAngle, endpointNodeIds, flexibleGeometry } = converted;
         const sourceId = String(part.attributes?.guid || `OMRIF-${part.attributes?.id || railCount}`);
-        const partId = `OMRIF:${sourceId}`;
-        registerUserCatalogParts({ [partId]: catalogItem });
+        const equivalentPartId = findEquivalentOmrifCatalogPart(convertedCatalogItem);
+        let proposedPartId = `OMRIF:${sourceId}`;
+        let suffix = 1;
+        while (Object.hasOwn(railCatalog.userItems, proposedPartId) && !equivalentPartId) {
+            proposedPartId = `OMRIF:${sourceId}:${suffix++}`;
+        }
+        const partId = equivalentPartId || proposedPartId;
+        const catalogItem = equivalentPartId
+            ? getRailCatalogItem(equivalentPartId)
+            : convertedCatalogItem;
+        if (!equivalentPartId) {
+            registerUserCatalogParts({ [partId]: catalogItem });
+        }
+
+        if (flexibleGeometry) {
+            const { p0, p1, p2, p3, startLength, endLength, startAngle, endAngle } = flexibleGeometry;
+            const flexibleParts = addRailToCanvas(partId, {
+                skipAutoConnect: true,
+                skipSelect: true,
+                startPartOptions: { length: startLength },
+                endPartOptions: { length: endLength }
+            });
+            if (!Array.isArray(flexibleParts)) return;
+
+            const [startRail, bridgeGroup, endRail] = flexibleParts;
+            const flexibleId = startRail.customData.flexibleId;
+            const startNode = catalogItem.nodes.find(node => node.id === 0);
+            const endNode = catalogItem.nodes.find(node => node.id === 1);
+            startRail.set({
+                left: (p0.x + p1.x) / 2,
+                top: (p0.y + p1.y) / 2,
+                angle: startAngle
+            });
+            endRail.set({
+                left: (p2.x + p3.x) / 2,
+                top: (p2.y + p3.y) / 2,
+                angle: endAngle
+            });
+            startRail.customData.nodes = [startNode];
+            endRail.customData.nodes = [endNode];
+            startRail.setCoords();
+            endRail.setCoords();
+            rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail);
+
+            endpointToPart.set(flexibleGeometry.startEndpointId, {
+                railId: startRail.customData.instanceId,
+                nodeId: 0,
+                flexibleId
+            });
+            endpointToPart.set(flexibleGeometry.endEndpointId, {
+                railId: endRail.customData.instanceId,
+                nodeId: 1,
+                flexibleId
+            });
+            return;
+        }
 
         const group = addRailToCanvas(partId, { skipAutoConnect: true, skipSelect: true });
         if (!group || Array.isArray(group)) return;
 
         group.customData.instanceId = `omrif-${sourceId}`;
         group.customData.nodes = JSON.parse(JSON.stringify(catalogItem.nodes));
+        const instanceRadians = instanceAngle * Math.PI / 180;
         group.set({
-            left: origin.x + group.customData.geoCenterX,
-            top: origin.y + group.customData.geoCenterY,
-            angle: 0
+            left: origin.x +
+                group.customData.geoCenterX * Math.cos(instanceRadians) -
+                group.customData.geoCenterY * Math.sin(instanceRadians),
+            top: origin.y +
+                group.customData.geoCenterX * Math.sin(instanceRadians) +
+                group.customData.geoCenterY * Math.cos(instanceRadians),
+            angle: instanceAngle
         });
         group.setCoords();
 
         (part['endpoint-ids'] || []).forEach(endpointId => {
-            if (catalogItem.nodes.some(node => node.id === endpointId)) {
+            const nodeId = endpointNodeIds[endpointId];
+            if (catalogItem.nodes.some(node => node.id === nodeId)) {
                 endpointToPart.set(endpointId, {
                     railId: group.customData.instanceId,
-                    nodeId: endpointId
+                    nodeId
                 });
             }
         });

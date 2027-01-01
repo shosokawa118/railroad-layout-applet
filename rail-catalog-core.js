@@ -88,12 +88,14 @@ const railCatalog = {
         }
     },
     items: {},
-    userItems: {}
+    userItems: Object.create(null)
 };
 
 function getRailCatalogItem(partId) {
     if (!partId || !railCatalog) return null;
-    return railCatalog.items[partId] || railCatalog.userItems[partId] || null;
+    if (Object.hasOwn(railCatalog.items, partId)) return railCatalog.items[partId];
+    if (Object.hasOwn(railCatalog.userItems, partId)) return railCatalog.userItems[partId];
+    return null;
 }
 
 function getRailCatalogNode(partId, nodeId) {
@@ -112,7 +114,7 @@ function registerUserCatalogParts(partsMap) {
         if (!partId || !part || typeof part !== 'object') {
             throw new TypeError(`Invalid user catalog item: ${partId}`);
         }
-        if (railCatalog.items[partId]) {
+        if (Object.hasOwn(railCatalog.items, partId)) {
             throw new Error(`User catalog item conflicts with built-in catalog: ${partId}`);
         }
         railCatalog.userItems[partId] = part;
