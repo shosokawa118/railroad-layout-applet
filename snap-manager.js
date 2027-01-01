@@ -69,6 +69,9 @@ function applyClusterSnapLogic(movedRail) {
     const rawMovedRails = (movedRail.type === 'activeSelection') 
         ? movedRail.getObjects()
         : [movedRail];
+    const isMovingFlexibleBridge = rawMovedRails.some(rail =>
+        rail && rail.customData && rail.customData.railType === 'flexible_bridge'
+    );
 
     const movedRails = [];
     const lockedFlexibleIds = new Set();
@@ -176,7 +179,7 @@ function applyClusterSnapLogic(movedRail) {
                 top: movedRail.top + (bestSnap.oNode.y - rotatedMNode.y)
             });
             movedRail.setCoords();
-        } else if (isFlexibleRailEndpoint) {
+        } else if (isFlexibleRailEndpoint && isMovingFlexibleBridge) {
             // --- フレキシブルレールを剛体として吸着 ---
             const flexId = mRail.customData.flexibleId;
             const bridge = allObjects.find(o => o.customData && o.customData.flexibleId === flexId && o.customData.railType === 'flexible_bridge');

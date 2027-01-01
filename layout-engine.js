@@ -81,6 +81,7 @@ console.log(`基本エンジン（JS）が読み込まれました: ${ENGINE_VER
 
 let lastCanvasClickPos = null;
 let isDraggingRail = false;
+let isVariableRailResizing = false;
 let globalEventsRegistered = false;
 
 // NOTE: canConnectNodes is delegated to layout-geometry.js
@@ -388,6 +389,7 @@ function registerGlobalCanvasEvents() {
 
         // 可変長レールの伸縮操作が始まる直前
         if (target && target.customData && (action === 'scale' || action === 'scaleX') && (corner === 'ml' || corner === 'mr')) {
+            isVariableRailResizing = true;
             target.setCoords();
             
             // 1. 操作していない側の端（固定端）の座標を記録
@@ -436,7 +438,8 @@ function registerGlobalCanvasEvents() {
         const activeRails = activeObj
             ? (activeObj.type === 'activeSelection' ? activeObj.getObjects() : [activeObj])
             : [];
-        const isResizing = activeRails.some(rail => rail && rail._resizeBefore);
+        const isResizing = isVariableRailResizing || activeRails.some(rail => rail && rail._resizeBefore);
+        isVariableRailResizing = false;
 
         if (isDraggingRail && !isResizing) {
             isDraggingRail = false;
