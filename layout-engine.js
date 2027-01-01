@@ -1213,6 +1213,7 @@ function addFlexibleRailToCanvas(canvas, partId, options = {}) {
             isLocked: false
         }
     };
+    addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0X, p0Y, p1X, p1Y, p2X, p2Y, p3X, p3Y, bridgeCenterX, bridgeCenterY);
 
     // --- 9. 端部仮想レール1 (startRail) の Fabric グループ化構築 ---
     // startRailData からベース・レール線・テキストオブジェクトを組み立てる
@@ -1369,6 +1370,41 @@ function addFlexibleRailToCanvas(canvas, partId, options = {}) {
  * @param {fabric.Object} startRail 左端の仮想レールオブジェクト
  * @param {fabric.Object} endRail 右端の仮想レールオブジェクト
  */
+function addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, centerX, centerY) {
+    if (typeof SHOW_RAIL_NAMES !== 'undefined' && !SHOW_RAIL_NAMES) return;
+
+    const text = catalogItem.label || catalogItem.name;
+    if (!text) return;
+
+    const t = 0.5;
+    const mt = 1 - t;
+    const x = mt * mt * mt * p0x + 3 * mt * mt * t * p1x + 3 * mt * t * t * p2x + t * t * t * p3x;
+    const y = mt * mt * mt * p0y + 3 * mt * mt * t * p1y + 3 * mt * t * t * p2y + t * t * t * p3y;
+    const dx = 3 * mt * mt * (p1x - p0x) + 6 * mt * t * (p2x - p1x) + 3 * t * t * (p3x - p2x);
+    const dy = 3 * mt * mt * (p1y - p0y) + 6 * mt * t * (p2y - p1y) + 3 * t * t * (p3y - p2y);
+    let angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (angle > 90 || angle < -90) angle += 180;
+    if (angle > 180) angle -= 360;
+
+    const label = new fabric.Text(text, {
+        left: x - centerX,
+        top: y - centerY,
+        angle: angle,
+        fontSize: typeof DEFAULT_RAIL_NAME_FONT_SIZE !== 'undefined' ? DEFAULT_RAIL_NAME_FONT_SIZE : 10,
+        fill: '#111111',
+        fontFamily: 'sans-serif',
+        originX: 'center',
+        originY: 'center',
+        textBaseline: 'alphabetic',
+        selectable: false,
+        evented: false
+    });
+    label.isRailText = true;
+    bridgeGroup._objects.push(label);
+    label.group = bridgeGroup;
+    bridgeGroup.dirty = true;
+}
+
 function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
     if (!bridgeGroup) {
         throw new TypeError("rebuildFlexibleRailBridge: bridgeGroup が指定されていません。");
@@ -1575,6 +1611,7 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
 
     // 7. コントロールハンドルの描画座標を最新の状態に確定
     bridgeGroup.setCoords();
+    addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, bridgeCenterX, bridgeCenterY);
 
     // --- 8. 左右個別ごとの残り長さ（オーバーレイ）インジケータの描画・更新 ---
     if (bridgeGroup.canvas) {

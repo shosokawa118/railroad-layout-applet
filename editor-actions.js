@@ -623,8 +623,9 @@ function updateUIState() {
  */
 function captureDragStart(target) {
     if (!target) return;
-    const rails = (target.type === 'activeSelection') ? target.getObjects() : [target];
-    const targetRails = rails.filter(r => r && r.customData && r.customData.isRail);
+    const targetRails = getMovedRailIds(target)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     if (targetRails.length === 0) {
         dragStartStates = [];
@@ -655,8 +656,9 @@ function captureDragStart(target) {
 function captureDragEnd(target) {
     if (!target || !dragStartStates || dragStartStates.length === 0) return;
     
-    const rails = (target.type === 'activeSelection') ? target.getObjects() : [target];
-    const targetRails = rails.filter(r => r && r.customData && r.customData.isRail);
+    const targetRails = getMovedRailIds(target)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     // 変形操作が行われていた場合はMOVEの記録を除外し、ここで _resizeBefore を片付ける
     const isResizingAction = targetRails.some(r => r && r._resizeBefore);

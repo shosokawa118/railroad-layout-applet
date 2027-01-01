@@ -573,11 +573,38 @@ function canConnectNodes(railA, nodeAId, railB, nodeBId) {
 
 function getMovedRailIds(target) {
     if (!target) return [];
-    if (target.customData && target.customData.isRail) return [target.customData.instanceId];
-    if (target.type === 'activeSelection') {
-        return target.getObjects().filter(o => o && o.customData && o.customData.isRail).map(o => o.customData.instanceId);
-    }
-    return [];
+
+    const items = target.type === 'activeSelection' ? target.getObjects() : [target];
+    const movedIds = new Set();
+
+    items.forEach(item => {
+        if (!item || !item.customData) return;
+
+        const isLockedBridge = item.customData.railType === 'flexible_bridge' &&
+                               item.customData.partOptions?.isLocked === true;
+        if (isLockedBridge) {
+            const flexibleId = item.customData.flexibleId;
+            const canvas = item.canvas || target.canvas;
+            if (!flexibleId || !canvas) {
+                throw new Error("[getMovedRailIds] Locked flexible bridge is missing its flexibleId or canvas.");
+            }
+
+            const flexibleParts = canvas.getObjects().filter(o =>
+                o && o.customData && o.customData.flexibleId === flexibleId
+            );
+            const start = flexibleParts.find(o => o.customData.railType === 'flexible_start');
+            const end = flexibleParts.find(o => o.customData.railType === 'flexible_end');
+            if (!start || !end || !start.customData.instanceId || !end.customData.instanceId) {
+                throw new Error(`[getMovedRailIds] Expected both endpoints for locked flexibleId: ${flexibleId}`);
+            }
+            movedIds.add(start.customData.instanceId);
+            movedIds.add(end.customData.instanceId);
+        } else if (item.customData.isRail && item.customData.instanceId) {
+            movedIds.add(item.customData.instanceId);
+        }
+    });
+
+    return [...movedIds];
 }
 
 /**
