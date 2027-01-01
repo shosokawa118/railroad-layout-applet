@@ -72,6 +72,10 @@ function applyClusterSnapLogic(movedRail) {
     const isMovingFlexibleBridge = rawMovedRails.some(rail =>
         rail && rail.customData && rail.customData.railType === 'flexible_bridge'
     );
+    const directlyMovedBridgeIds = movedRail.type !== 'activeSelection' &&
+        movedRail.customData?.railType === 'flexible_bridge'
+        ? new Set([movedRail.customData.flexibleId])
+        : new Set();
 
     const movedRails = [];
     const lockedFlexibleIds = new Set();
@@ -262,7 +266,10 @@ function applyClusterSnapLogic(movedRail) {
     // --- 4. 移動・スナップしたレールに含まれるフレキシブルレールのブリッジを更新 ---
     const hasLockedFlexible = lockedFlexibleIds.size > 0;
     if (!hasLockedFlexible) {
-        updateFlexibleBridgesForRails(movedRails);
+        // ブリッジ単体操作では端点を同期済みなので、曲線を再構築しない
+        updateFlexibleBridgesForRails(
+            movedRails.filter(rail => !directlyMovedBridgeIds.has(rail.customData?.flexibleId))
+        );
     }
 
     updateJointIndicators();
