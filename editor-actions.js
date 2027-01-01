@@ -507,24 +507,38 @@ function selectConnectedRails() {
     const activeObj = canvas.getActiveObject();
     if (!activeObj) return;
 
-    let selectedRails = [];
-    if (activeObj.type === 'activeSelection') {
-        selectedRails = activeObj.getObjects().filter(o => o && o.customData && o.customData.isRail);
-    } else if (activeObj.customData && activeObj.customData.isRail) {
-        selectedRails = [activeObj];
-    }
+    const selectedRails = getMovedRailIds(activeObj)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     if (selectedRails.length === 0) return;
 
     // 隣接リスト（グラフ）の構築
     const adjacencyList = new Map();
-    globalJoints.forEach(joint => {
-        const a = joint.railA;
-        const b = joint.railB;
+    const connectIds = (a, b) => {
         if (!adjacencyList.has(a)) adjacencyList.set(a, []);
         if (!adjacencyList.has(b)) adjacencyList.set(b, []);
         adjacencyList.get(a).push(b);
         adjacencyList.get(b).push(a);
+    };
+    globalJoints.forEach(joint => {
+        connectIds(joint.railA, joint.railB);
+    });
+
+    // ロック中はブリッジを通じて両端が一体で移動するため、連結探索上も両端を接続する
+    canvas.getObjects().forEach(obj => {
+        if (!obj || !obj.customData ||
+            obj.customData.railType !== 'flexible_bridge' ||
+            obj.customData.partOptions?.isLocked !== true) return;
+
+        const parts = canvas.getObjects().filter(part =>
+            part && part.customData && part.customData.flexibleId === obj.customData.flexibleId
+        );
+        const start = parts.find(part => part.customData.railType === 'flexible_start');
+        const end = parts.find(part => part.customData.railType === 'flexible_end');
+        if (start && end) {
+            connectIds(start.customData.instanceId, end.customData.instanceId);
+        }
     });
 
     // 幅優先探索 (BFS) で接続されているすべてのレールIDを収集
@@ -548,6 +562,23 @@ function selectConnectedRails() {
     const connectedObjects = Array.from(visited)
         .map(id => findRailByInstanceId(id))
         .filter(obj => obj !== null && obj !== undefined);
+    canvas.getObjects().forEach(obj => {
+        if (!obj || !obj.customData ||
+            obj.customData.railType !== 'flexible_bridge' ||
+            obj.customData.partOptions?.isLocked !== true) return;
+
+        const parts = canvas.getObjects().filter(part =>
+            part && part.customData && part.customData.flexibleId === obj.customData.flexibleId
+        );
+        const start = parts.find(part => part.customData.railType === 'flexible_start');
+        const end = parts.find(part => part.customData.railType === 'flexible_end');
+        if (start && end &&
+            visited.has(start.customData.instanceId) &&
+            visited.has(end.customData.instanceId) &&
+            !connectedObjects.includes(obj)) {
+            connectedObjects.push(obj);
+        }
+    });
 
     if (connectedObjects.length === 0) return;
 
@@ -623,8 +654,9 @@ function updateUIState() {
  */
 function captureDragStart(target) {
     if (!target) return;
-    const rails = (target.type === 'activeSelection') ? target.getObjects() : [target];
-    const targetRails = rails.filter(r => r && r.customData && r.customData.isRail);
+    const targetRails = getMovedRailIds(target)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     if (targetRails.length === 0) {
         dragStartStates = [];
@@ -655,8 +687,9 @@ function captureDragStart(target) {
 function captureDragEnd(target) {
     if (!target || !dragStartStates || dragStartStates.length === 0) return;
     
-    const rails = (target.type === 'activeSelection') ? target.getObjects() : [target];
-    const targetRails = rails.filter(r => r && r.customData && r.customData.isRail);
+    const targetRails = getMovedRailIds(target)
+        .map(findRailByInstanceId)
+        .filter(Boolean);
 
     // 変形操作が行われていた場合はMOVEの記録を除外し、ここで _resizeBefore を片付ける
     const isResizingAction = targetRails.some(r => r && r._resizeBefore);

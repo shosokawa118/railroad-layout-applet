@@ -81,6 +81,7 @@ console.log(`基本エンジン（JS）が読み込まれました: ${ENGINE_VER
 
 let lastCanvasClickPos = null;
 let isDraggingRail = false;
+let isVariableRailResizing = false;
 let globalEventsRegistered = false;
 
 // NOTE: canConnectNodes is delegated to layout-geometry.js
@@ -201,7 +202,7 @@ function configureControls(fabricObj) {
  */
 function findTargetNodeForAutoConnect(parentRail) {
     if (!parentRail || !parentRail.customData) return null;
-    const catalog = getRailCatalogItem(parentRail.customData.partId);
+    const catalog = getEffectiveCatalogItem(parentRail);
     if (!catalog || !catalog.nodes || catalog.nodes.length === 0) return null;
 
     const railId = parentRail.customData.instanceId;
@@ -218,6 +219,57 @@ function findTargetNodeForAutoConnect(parentRail) {
     }
 
     return null;
+}
+
+function getAutoConnectParentRails(activeObject) {
+    if (!activeObject) return [];
+
+    const selectedObjects = activeObject.type === 'activeSelection'
+        ? activeObject.getObjects()
+        : [activeObject];
+    const parentRails = [];
+    const seenIds = new Set();
+
+    selectedObjects.forEach(obj => {
+        if (!obj || !obj.customData) return;
+
+        if (obj.customData.isRail && obj.customData.instanceId) {
+            if (!seenIds.has(obj.customData.instanceId)) {
+                parentRails.push(obj);
+                seenIds.add(obj.customData.instanceId);
+            }
+            return;
+        }
+
+        if (obj.customData.railType !== 'flexible_bridge' || !obj.customData.flexibleId) return;
+
+        const flexibleId = obj.customData.flexibleId;
+        const flexibleParts = (obj.canvas || activeObject.canvas)?.getObjects() || [];
+        flexibleParts
+            .filter(part =>
+                part && part.customData &&
+                part.customData.flexibleId === flexibleId &&
+                (part.customData.railType === 'flexible_start' || part.customData.railType === 'flexible_end') &&
+                part.customData.instanceId
+            )
+            .forEach(part => {
+                if (!seenIds.has(part.customData.instanceId)) {
+                    parentRails.push(part);
+                    seenIds.add(part.customData.instanceId);
+                }
+            });
+    });
+
+    parentRails.sort((a, b) => {
+        if (a.customData.flexibleId &&
+            a.customData.flexibleId === b.customData.flexibleId &&
+            a.customData.railType !== b.customData.railType) {
+            return a.customData.railType === 'flexible_end' ? -1 : 1;
+        }
+        return 0;
+    });
+
+    return parentRails;
 }
 
 /**
@@ -314,7 +366,7 @@ function registerGlobalCanvasEvents() {
     canvas.on('mouse:down', (options) => {
         if (options && options.target) {
             captureDragStart(options.target);
-            captureLockedBridgeDragStart(options.target);
+            captureFlexibleBridgeDragStart(options.target);
         }
     });
 
@@ -337,6 +389,7 @@ function registerGlobalCanvasEvents() {
 
         // 可変長レールの伸縮操作が始まる直前
         if (target && target.customData && (action === 'scale' || action === 'scaleX') && (corner === 'ml' || corner === 'mr')) {
+            isVariableRailResizing = true;
             target.setCoords();
             
             // 1. 操作していない側の端（固定端）の座標を記録
@@ -382,10 +435,17 @@ function registerGlobalCanvasEvents() {
 
     canvas.on('mouse:up', () => {
         const activeObj = canvas.getActiveObject();
+        const activeRails = activeObj
+            ? (activeObj.type === 'activeSelection' ? activeObj.getObjects() : [activeObj])
+            : [];
+        const isResizing = isVariableRailResizing || activeRails.some(rail => rail && rail._resizeBefore);
+        isVariableRailResizing = false;
 
-        if (isDraggingRail) {
+        if (isDraggingRail && !isResizing) {
             isDraggingRail = false;
             applyClusterSnapLogic(activeObj);
+        } else {
+            isDraggingRail = false;
         }
 
         // --- スナップ完了後・差分記録前に文字の向きを自動調整 ---
@@ -400,7 +460,7 @@ function registerGlobalCanvasEvents() {
         }
     });
 
-    // 選択イベント発生時の制御（単一のstart/end選択時は変形を許可し、範囲選択やbridge選択時のみ3点セットへ拡張します）
+    // 選択イベント発生時の制御（範囲選択にフレキシブルレールが含まれる場合は3点セットへ拡張します）
     const handleSelection = () => {
         const activeObject = canvas.getActiveObject();
         if (!activeObject) return;
@@ -418,12 +478,6 @@ function registerGlobalCanvasEvents() {
                 if (hasFlexible) {
                     expandFlexibleRailSelection(activeObject, canvas);
                 }
-            } else if (customData && customData.flexibleId) {
-                // ブリッジ本体（flexible_bridge）が単一選択された場合のみ3点セット選択へ拡張
-                if (customData.railType === 'flexible_bridge') {
-                    expandFlexibleRailSelection(activeObject, canvas);
-                }
-                // flexible_start / flexible_end の単一選択時は拡張を行わない
             }
         }
 
@@ -861,8 +915,7 @@ function addRailToCanvas(partId, options = {}) {
     // オートコネクト処理
     if (!options.skipAutoConnect) {
         const activeObj = canvas.getActiveObject();
-        const parentRail = (activeObj && activeObj.customData && activeObj.customData.isRail) ? activeObj : null;
-        const targetNodeId = parentRail ? findTargetNodeForAutoConnect(parentRail) : null;
+        const parentRails = getAutoConnectParentRails(activeObj);
 
         // 移動・回転前の startRail (mainRail) の位置と角度を保持
         const prevStartX = mainRail.left;
@@ -870,14 +923,21 @@ function addRailToCanvas(partId, options = {}) {
         const prevStartAngle = mainRail.angle;
 
         let autoConnected = false;
-        if (parentRail && targetNodeId !== null) {
-            autoConnected = alignRailToParentNode(mainRail, parentRail, targetNodeId);
+        let parentRail = null;
+        for (const candidateRail of parentRails) {
+            const targetNodeId = findTargetNodeForAutoConnect(candidateRail);
+            if (targetNodeId !== null && alignRailToParentNode(mainRail, candidateRail, targetNodeId)) {
+                parentRail = candidateRail;
+                autoConnected = true;
+                break;
+            }
         }
 
         // 配置フォールバック (接続されなかった場合)
         if (!autoConnected) {
-            if (parentRail) {
-                mainRail.set({ left: parentRail.left + 30, top: parentRail.top + 30, angle: parentRail.angle });
+            if (parentRails.length > 0) {
+                const fallbackRail = parentRail || parentRails[0];
+                mainRail.set({ left: fallbackRail.left + 30, top: fallbackRail.top + 30, angle: fallbackRail.angle });
             } else if (lastCanvasClickPos) {
                 mainRail.set({ left: lastCanvasClickPos.x, top: lastCanvasClickPos.y, angle: 0 });
             } else {
@@ -1220,6 +1280,7 @@ function addFlexibleRailToCanvas(canvas, partId, options = {}) {
             isLocked: false
         }
     };
+    addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0X, p0Y, p1X, p1Y, p2X, p2Y, p3X, p3Y, bridgeCenterX, bridgeCenterY);
 
     // --- 9. 端部仮想レール1 (startRail) の Fabric グループ化構築 ---
     // startRailData からベース・レール線・テキストオブジェクトを組み立てる
@@ -1376,6 +1437,53 @@ function addFlexibleRailToCanvas(canvas, partId, options = {}) {
  * @param {fabric.Object} startRail 左端の仮想レールオブジェクト
  * @param {fabric.Object} endRail 右端の仮想レールオブジェクト
  */
+function addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, centerX, centerY) {
+    if (typeof SHOW_RAIL_NAMES !== 'undefined' && !SHOW_RAIL_NAMES) return;
+
+    const text = catalogItem.label || catalogItem.name;
+    if (!text) return;
+
+    const t = 0.5;
+    const mt = 1 - t;
+    const x = mt * mt * mt * p0x + 3 * mt * mt * t * p1x + 3 * mt * t * t * p2x + t * t * t * p3x;
+    const y = mt * mt * mt * p0y + 3 * mt * mt * t * p1y + 3 * mt * t * t * p2y + t * t * t * p3y;
+    const dx = 3 * mt * mt * (p1x - p0x) + 6 * mt * t * (p2x - p1x) + 3 * t * t * (p3x - p2x);
+    const dy = 3 * mt * mt * (p1y - p0y) + 6 * mt * t * (p2y - p1y) + 3 * t * t * (p3y - p2y);
+    let angle = Math.atan2(dy, dx) * 180 / Math.PI;
+    if (angle > 90 || angle < -90) angle += 180;
+    if (angle > 180) angle -= 360;
+
+    if (bridgeGroup.group) {
+        let parentAngle = 0;
+        let parent = bridgeGroup.group;
+        while (parent) {
+            parentAngle += parent.angle || 0;
+            parent = parent.group;
+        }
+        angle -= parentAngle;
+        angle = (angle % 360 + 360) % 360;
+        if (angle > 180) angle -= 360;
+    }
+
+    const label = new fabric.Text(text, {
+        left: x - centerX,
+        top: y - centerY,
+        angle: angle,
+        fontSize: typeof DEFAULT_RAIL_NAME_FONT_SIZE !== 'undefined' ? DEFAULT_RAIL_NAME_FONT_SIZE : 10,
+        fill: '#111111',
+        fontFamily: 'sans-serif',
+        originX: 'center',
+        originY: 'center',
+        textBaseline: 'alphabetic',
+        selectable: false,
+        evented: false
+    });
+    label.isRailText = true;
+    bridgeGroup._objects.push(label);
+    label.group = bridgeGroup;
+    bridgeGroup.dirty = true;
+}
+
 function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
     if (!bridgeGroup) {
         throw new TypeError("rebuildFlexibleRailBridge: bridgeGroup が指定されていません。");
@@ -1568,7 +1676,13 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
         const localPoint = fabric.util.transformPoint({ x: bridgeCenterX, y: bridgeCenterY }, invMatrix);
         targetLeft = localPoint.x;
         targetTop = localPoint.y;
-        targetAngle = -bridgeGroup.group.angle;
+        let parentAngle = 0;
+        let parent = bridgeGroup.group;
+        while (parent) {
+            parentAngle += parent.angle || 0;
+            parent = parent.group;
+        }
+        targetAngle = -parentAngle;
     }
 
     // 6. 原点基準を中心 ('center') に指定し、中心座標 (left/top) と角度を同期
@@ -1577,11 +1691,14 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
         originY: 'center',
         left: targetLeft,
         top: targetTop,
-        angle: targetAngle
+        angle: targetAngle,
+        scaleX: 1,
+        scaleY: 1
     });
 
     // 7. コントロールハンドルの描画座標を最新の状態に確定
     bridgeGroup.setCoords();
+    addFlexibleBridgeLabel(bridgeGroup, catalogItem, p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y, bridgeCenterX, bridgeCenterY);
 
     // --- 8. 左右個別ごとの残り長さ（オーバーレイ）インジケータの描画・更新 ---
     if (bridgeGroup.canvas) {
@@ -1592,6 +1709,8 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
             bridgeGroup.overlayIndicatorObjects.forEach(obj => canvas.remove(obj));
         }
         bridgeGroup.overlayIndicatorObjects = [];
+        bridgeGroup._overlayBaseTransform = null;
+        bridgeGroup._overlayIndicatorBaseTransforms = [];
 
         // 変形ロック中（isLocked === true）の場合はインジケータを描画しない
         const isLocked = bridgeGroup.customData && bridgeGroup.customData.partOptions && bridgeGroup.customData.partOptions.isLocked;
@@ -1634,6 +1753,11 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
             });
         }
 
+        bridgeGroup._overlayBaseTransform = bridgeGroup.calcTransformMatrix().slice();
+        bridgeGroup._overlayIndicatorBaseTransforms = bridgeGroup.overlayIndicatorObjects.map(indicator => ({
+            indicator,
+            matrix: indicator.calcTransformMatrix().slice()
+        }));
         canvas.requestRenderAll();
     }
 }
@@ -2676,12 +2800,34 @@ function onGeneralTransform(target) {
         });
 
         targetFlexibleIds.forEach(flexibleId => {
-            updateFlexibleBridgeById(flexibleId);
+            const flexibleParts = canvas.getObjects().filter(obj =>
+                obj && obj.customData && obj.customData.flexibleId === flexibleId
+            );
+            const bridge = flexibleParts.find(obj => obj.customData.railType === 'flexible_bridge');
+            const isLocked = bridge && bridge.customData.partOptions?.isLocked === true;
+            const entireSetSelected = flexibleParts.length === 3 &&
+                                      flexibleParts.every(part => target.getObjects().includes(part));
+
+            if (!isLocked || !entireSetSelected) {
+                updateFlexibleBridgeById(flexibleId);
+            }
+            if (bridge) {
+                updateFlexibleBridgeOverlayIndicators(bridge);
+            }
         });
     } 
     // 操作対象が単体のフレキシブルレール構成パーツである場合、端部移動・回転に合わせてブリッジベジェ曲線を再計算
     else if (target.customData && target.customData.flexibleId) {
-        updateFlexibleBridgeById(target.customData.flexibleId);
+        const isUnlockedBridge = target.customData.railType === 'flexible_bridge' &&
+                                 target.customData.partOptions?.isLocked !== true;
+        if (isUnlockedBridge) {
+            syncFlexiblePartsToBridge(target);
+        } else {
+            updateFlexibleBridgeById(target.customData.flexibleId);
+        }
+        if (target.customData.railType === 'flexible_bridge') {
+            updateFlexibleBridgeOverlayIndicators(target);
+        }
     }
 
     updateJointIndicators();
@@ -2713,12 +2859,41 @@ function updateFlexibleBridgeById(flexibleId) {
 
     if (isLocked) {
         // ロック中は形状再構築ではなく、bridge の動きに沿って両端の仮想レールをリアルタイム同期する
-        syncLockedFlexibleParts(bridge);
+        syncFlexiblePartsToBridge(bridge);
     }
     else {
         // ロック解除中の通常時は従来通りベジェ曲線を再構築
         rebuildFlexibleRailBridge(bridge, start, end);
     }
+}
+
+function updateFlexibleBridgeOverlayIndicators(bridge) {
+    const baseBridgeMatrix = bridge?._overlayBaseTransform;
+    const indicatorStates = bridge?._overlayIndicatorBaseTransforms;
+    if (!Array.isArray(baseBridgeMatrix) || !Array.isArray(indicatorStates)) return;
+
+    const deltaMatrix = fabric.util.multiplyTransformMatrices(
+        bridge.calcTransformMatrix(),
+        fabric.util.invertTransform(baseBridgeMatrix)
+    );
+
+    indicatorStates.forEach(({ indicator, matrix }) => {
+        if (!indicator.canvas) return;
+
+        const transform = fabric.util.qrDecompose(
+            fabric.util.multiplyTransformMatrices(deltaMatrix, matrix)
+        );
+        indicator.set({
+            left: transform.translateX,
+            top: transform.translateY,
+            angle: transform.angle,
+            scaleX: transform.scaleX,
+            scaleY: transform.scaleY,
+            skewX: transform.skewX,
+            skewY: transform.skewY
+        });
+        indicator.setCoords();
+    });
 }
 
 function updateJointIndicators() {
