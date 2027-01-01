@@ -1702,6 +1702,8 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
             bridgeGroup.overlayIndicatorObjects.forEach(obj => canvas.remove(obj));
         }
         bridgeGroup.overlayIndicatorObjects = [];
+        bridgeGroup._overlayBaseTransform = null;
+        bridgeGroup._overlayIndicatorBaseTransforms = [];
 
         // 変形ロック中（isLocked === true）の場合はインジケータを描画しない
         const isLocked = bridgeGroup.customData && bridgeGroup.customData.partOptions && bridgeGroup.customData.partOptions.isLocked;
@@ -1744,6 +1746,11 @@ function rebuildFlexibleRailBridge(bridgeGroup, startRail, endRail) {
             });
         }
 
+        bridgeGroup._overlayBaseTransform = bridgeGroup.calcTransformMatrix().slice();
+        bridgeGroup._overlayIndicatorBaseTransforms = bridgeGroup.overlayIndicatorObjects.map(indicator => ({
+            indicator,
+            matrix: indicator.calcTransformMatrix().slice()
+        }));
         canvas.requestRenderAll();
     }
 }
@@ -2185,6 +2192,9 @@ function onGeneralTransform(target) {
             if (!isLocked || !entireSetSelected) {
                 updateFlexibleBridgeById(flexibleId);
             }
+            if (bridge) {
+                updateFlexibleBridgeOverlayIndicators(bridge);
+            }
         });
     } 
     // 操作対象が単体のフレキシブルレール構成パーツである場合、端部移動・回転に合わせてブリッジベジェ曲線を再計算
@@ -2195,6 +2205,9 @@ function onGeneralTransform(target) {
             syncFlexiblePartsToBridge(target);
         } else {
             updateFlexibleBridgeById(target.customData.flexibleId);
+        }
+        if (target.customData.railType === 'flexible_bridge') {
+            updateFlexibleBridgeOverlayIndicators(target);
         }
     }
 
@@ -2233,6 +2246,35 @@ function updateFlexibleBridgeById(flexibleId) {
         // ロック解除中の通常時は従来通りベジェ曲線を再構築
         rebuildFlexibleRailBridge(bridge, start, end);
     }
+}
+
+function updateFlexibleBridgeOverlayIndicators(bridge) {
+    const baseBridgeMatrix = bridge?._overlayBaseTransform;
+    const indicatorStates = bridge?._overlayIndicatorBaseTransforms;
+    if (!Array.isArray(baseBridgeMatrix) || !Array.isArray(indicatorStates)) return;
+
+    const deltaMatrix = fabric.util.multiplyTransformMatrices(
+        bridge.calcTransformMatrix(),
+        fabric.util.invertTransform(baseBridgeMatrix)
+    );
+
+    indicatorStates.forEach(({ indicator, matrix }) => {
+        if (!indicator.canvas) return;
+
+        const transform = fabric.util.qrDecompose(
+            fabric.util.multiplyTransformMatrices(deltaMatrix, matrix)
+        );
+        indicator.set({
+            left: transform.translateX,
+            top: transform.translateY,
+            angle: transform.angle,
+            scaleX: transform.scaleX,
+            scaleY: transform.scaleY,
+            skewX: transform.skewX,
+            skewY: transform.skewY
+        });
+        indicator.setCoords();
+    });
 }
 
 function updateJointIndicators() {

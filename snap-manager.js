@@ -271,6 +271,15 @@ function applyClusterSnapLogic(movedRail) {
             movedRails.filter(rail => !directlyMovedBridgeIds.has(rail.customData?.flexibleId))
         );
     }
+    directlyMovedBridgeIds.forEach(flexibleId => {
+        const bridge = allObjects.find(obj =>
+            obj.customData?.flexibleId === flexibleId &&
+            obj.customData.railType === 'flexible_bridge'
+        );
+        if (bridge) {
+            updateFlexibleBridgeOverlayIndicators(bridge);
+        }
+    });
 
     updateJointIndicators();
     canvas.requestRenderAll();
